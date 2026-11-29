@@ -10,7 +10,7 @@ It's a standalone app, not a server module: an installed desktop app for Windows
 
 <sub>A made-up library with covers drawn by the picture script: no one's media. Every screen but the book is drawn by WittyMediaServer's own renderer, in the same themes.</sub>
 
-![The library in the Aero, Paper and Teletext themes](docs/images/reader-theme-aero.webp)
+![The library in Aero](docs/images/reader-theme-aero.webp)
 ![The library in Paper](docs/images/reader-theme-paper.webp)
 ![The library in Teletext](docs/images/reader-theme-teletext.webp)
 ![The library in Midnight](docs/images/reader-theme-midnight.webp)
@@ -92,7 +92,7 @@ It's built on WittyEbook, WittyPDF, WittyComics and WittyInk, with pdf.js, React
 
 ## Building and testing
 
-You need [Node.js](https://nodejs.org) 22, as CI uses (`npm test` needs 22.6 or newer). To build against reader checkouts beside this one before they're released, run `node scripts/dev-modules.mjs` after `npm install`. It writes only `node_modules` links that git ignores.
+You need [Node.js](https://nodejs.org) 22, as CI uses (`npm test` needs 22.6 or newer). To build against reader checkouts beside this one before they're released, run `node scripts/dev-modules.mjs` after `npm install`. It only copies them into `node_modules`, which git ignores.
 
 ```bash
 npm install
@@ -128,7 +128,7 @@ npm test
 - `scripts/test/installers-wine.sh` runs the Windows setup in a throwaway container with Wine.
 - `scripts/test/mac-uninstaller.sh` runs the Mac uninstaller's logic against a stand-in home folder. It needs no Mac, and says nothing about a real one.
 
-**Working on a Mac?** Start with WittyMediaServer's [MAC-START-HERE.md](https://github.com/wittywilla/WittyMediaServer/blob/v0.8.1-alpha/MAC-START-HERE.md): what to install, what to clone, and every Mac task in order: this repository's is item 7.7 (#36).
+**Working on a Mac?** Start with WittyMediaServer's [MAC-START-HERE.md](https://github.com/wittywilla/WittyMediaServer/blob/v0.9.0-alpha/MAC-START-HERE.md): what to install, what to clone, and every Mac task in order: this repository's is item 7.7 (#36).
 
 ## Licence
 
