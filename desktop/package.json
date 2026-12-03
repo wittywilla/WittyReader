@@ -166,7 +166,7 @@
         },
         {
           "x": 270,
-          "y": 300,
+          "y": 240,
           "type": "file",
           "path": "build/mac/Uninstall WittyReader.command",
           "name": "Uninstall WittyReader.command"
