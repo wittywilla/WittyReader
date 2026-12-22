@@ -3,7 +3,7 @@
 #   <output>/wittyreader[.exe]   the program
 #   <output>/modules/<id>/       each reader, built for this system, with its credits
 #   <output>/credits/            what the app itself is made with, and the licences
-# It needs Rust and git, and nothing on the computer the app is for. packaging/modules.txt says which readers.
+# It needs Rust, Node.js 22, git and unzip, and nothing on the computer the app is for. packaging/modules.txt says which readers.
 # MODULES=<folder> takes their code from there (a folder WittyPDF and so on) instead of fetching it.
 set -euo pipefail
 mkdir -p "$1"
@@ -38,6 +38,10 @@ while read -r id url commit; do
 		git init -q "$code"
 		git -C "$code" fetch -q --depth 1 "$url" "$commit"
 		git -C "$code" checkout -q FETCH_HEAD
+	fi
+	# Its pages, for a server. The app draws books itself, but a package is one and the same for both.
+	if [ -f "$code/package.json" ]; then
+		(cd "$code" && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
 	fi
 	"$WITTY" -C "$code" pack --out "$work/packages"
 	mkdir -p "$out/modules/$id"

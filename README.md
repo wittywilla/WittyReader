@@ -54,7 +54,7 @@ On a Mac, Command does what Ctrl does.
 
 ## Building
 
-You need [Rust](https://rustup.rs) 1.96 and git. On Linux also `libudev-dev`.
+You need [Rust](https://rustup.rs) 1.96, git, unzip, and [Node.js](https://nodejs.org) 22 for the pages the modules bring for a server. On Linux also `libudev-dev`. Whoever uses the app needs none of them.
 
 ```bash
 packaging/build.sh out
