@@ -1,6 +1,6 @@
 # WittyReader
 
-WittyReader reads **EPUB books, PDFs and CBZ comics** on your own device, with your highlights, notes, bookmarks and drawings. Nothing is uploaded, and it works with no network.
+WittyReader reads **EPUB books, PDFs and CBZ comics** on your own device, with your highlights, notes, bookmarks and drawings. Nothing is uploaded unless you connect a server of your own, and it works with no network.
 
 ## Guide
 
@@ -9,6 +9,7 @@ WittyReader reads **EPUB books, PDFs and CBZ comics** on your own device, with y
 - [Your library](Your-library): files, folders, search and sorting.
 - [Reading](Reading): turning pages, highlighting and drawing.
 - [Notes and backups](Notes-and-backups): every note, export, and moving to another device.
+- [Your server](Your-server): the books of a WittyMediaServer of your own.
 - [Privacy and security](Privacy-and-security)
 - [Troubleshooting](Troubleshooting)
 

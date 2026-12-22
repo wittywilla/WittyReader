@@ -11,6 +11,7 @@ mod ink;
 mod logs;
 mod parts;
 mod reading;
+mod voice;
 mod window;
 mod work;
 

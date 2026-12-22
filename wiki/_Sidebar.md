@@ -5,6 +5,7 @@
 - [Your library](Your-library)
 - [Reading](Reading)
 - [Notes and backups](Notes-and-backups)
+- [Your server](Your-server)
 - [Privacy and security](Privacy-and-security)
 - [Troubleshooting](Troubleshooting)
 

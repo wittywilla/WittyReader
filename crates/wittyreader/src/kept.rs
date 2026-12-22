@@ -6,7 +6,14 @@
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+use witty_app::{
+    BookStyle,
+    server::{Known, Reached},
+};
 
 /// The most files that are remembered. The ones opened longest ago go first.
 const MOST: usize = 5000;
@@ -29,6 +36,61 @@ pub struct File {
     pub reached: f64,
 }
 
+/// A copy of a book of the person's server.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Copy {
+    /// Its id at the server.
+    pub id: String,
+    /// Its title there.
+    pub title: String,
+    /// Who wrote it, there.
+    pub author: String,
+    /// Its file here.
+    pub file: PathBuf,
+    /// When the server last said it may stay.
+    pub renewed: Option<Timestamp>,
+    /// Until when it may be read. None: it may not.
+    pub ends: Option<Timestamp>,
+    /// Where the person is in it, in thousandths of a page or chapter.
+    pub at: u64,
+    /// They read it to its end.
+    pub done: bool,
+    /// Where they were here when both last agreed.
+    pub ours: Reached,
+    /// Where they were there then.
+    pub theirs: Reached,
+    /// They read on somewhere else: it opens at `at`.
+    pub moved: bool,
+}
+
+impl Copy {
+    /// Whether it may be read at this moment. A clock that was turned back past the last yes doesn't make it
+    /// last longer.
+    pub fn may_read(&self, now: Timestamp) -> bool {
+        let day = jiff::SignedDuration::from_hours(24);
+        self.ends.is_some_and(|ends| now < ends) && self.renewed.is_some_and(|r| r.checked_sub(day).is_ok_and(|r| r <= now))
+    }
+}
+
+/// How the app reads aloud.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Voice {
+    /// How fast. 1 is usual.
+    pub speed: f32,
+    /// The voice for a language, by the system's name for it. None: the system chooses.
+    pub chosen: BTreeMap<String, String>,
+    /// The languages of the books that were read aloud.
+    pub heard: Vec<String>,
+}
+
+impl Default for Voice {
+    fn default() -> Self {
+        Self { speed: 1.0, chosen: BTreeMap::new(), heard: Vec::new() }
+    }
+}
+
 /// The app's own file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -47,6 +109,14 @@ pub struct Kept {
     pub matches: bool,
     /// How large the words of a book are. 1 is usual.
     pub text_size: f32,
+    /// The letters, margins and lines of books, whichever module reads them.
+    pub books: BookStyle,
+    /// How the app reads aloud.
+    pub voice: Voice,
+    /// The person's server. What proves the sign-in is in the system's store for secrets, never here.
+    pub server: Option<Known>,
+    /// The copies of its books.
+    pub copies: Vec<Copy>,
     /// The first start is done.
     pub welcomed: bool,
     /// How big the window was, and where.
@@ -75,6 +145,10 @@ impl Default for Kept {
             theme: String::new(),
             matches: true,
             text_size: 1.0,
+            books: BookStyle::default(),
+            voice: Voice::default(),
+            server: None,
+            copies: Vec::new(),
             welcomed: false,
             window: None,
         }
@@ -97,6 +171,7 @@ impl Kept {
         match serde_json::from_slice::<Self>(&bytes) {
             Ok(mut kept) => {
                 kept.text_size = if kept.text_size.is_finite() { kept.text_size.clamp(0.5, 3.0) } else { 1.0 };
+                kept.voice.speed = if kept.voice.speed.is_finite() { kept.voice.speed.clamp(0.5, 2.5) } else { 1.0 };
                 (kept, None)
             }
             Err(e) => {
@@ -125,7 +200,9 @@ impl Kept {
             return &mut self.files[i];
         }
         if self.files.len() >= MOST {
-            let oldest = self.files.iter().enumerate().min_by_key(|(_, f)| f.opened.or(f.added)).map(|(i, _)| i);
+            // A copy of the server's has to stay known.
+            let copy = |f: &File| self.copies.iter().any(|c| c.file == f.path);
+            let oldest = self.files.iter().enumerate().filter(|(_, f)| !copy(f)).min_by_key(|(_, f)| f.opened.or(f.added)).map(|(i, _)| i);
             oldest.map(|i| self.files.remove(i));
         }
         self.files.push(File { path: path.to_owned(), added: Some(Timestamp::now()), ..File::default() });
@@ -148,6 +225,18 @@ mod tests {
         let aside = std::fs::read_dir(&data).unwrap().flatten().find(|f| f.file_name().to_string_lossy().contains("broken"));
         assert_eq!(std::fs::read(aside.unwrap().path()).unwrap(), b"{ not json");
         std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn a_copy_is_read_only_while_the_server_lets_it() {
+        let at = |s: i64| Timestamp::from_second(s).unwrap();
+        let day = 86_400;
+        let copy = Copy { renewed: Some(at(10 * day)), ends: Some(at(20 * day)), ..Copy::default() };
+        assert!(copy.may_read(at(11 * day)));
+        assert!(!copy.may_read(at(20 * day)), "it ran out");
+        assert!(!copy.may_read(at(5 * day)), "the clock was turned back");
+        assert!(!Copy { ends: None, ..copy.clone() }.may_read(at(11 * day)), "it was taken back");
+        assert!(!Copy { renewed: None, ..copy }.may_read(at(11 * day)), "nobody ever said yes");
     }
 
     #[test]

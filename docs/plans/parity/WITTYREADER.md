@@ -19,7 +19,7 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | Shelf | Books by series and by author | done |
 | A book's page | Read or continue, export its notes, remove it, and its notes below | done |
 | Covers and titles | From the file: EPUB metadata, a PDF's first page, ComicInfo.xml | module |
-| Made-up cover | A book without a cover gets one with its title | part: a book icon with the title under it, not a drawn cover |
+| Made-up cover | A book without a cover gets one with its title | done: drawn from its title and author, in the colours of the look |
 | No doubles | The same file added again is the same book | done: by its place on the device |
 | Own copy | The app copied each file into its data folder | gone: files stay where they are, and folders can be added |
 | Empty library | Says how to begin | done |
@@ -38,9 +38,9 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | Bookmarks | Mark a page and go back to it | done |
 | Pen | Drawing on a page, with pressure | part: books and PDFs. Comics have none until the module says how large its pages are |
 | Citations | Copy a quote with where it is from | done |
-| Reading aloud | The system's voice reads the page | to do: the shared crates have no voice yet |
-| Dictionary | Looks a word up online, only when turned on | to do: a module's to offer; none does yet |
-| Reader settings | Each module's own settings, in Settings | part: every module's settings are there, but the app's own pages don't use their fonts and margins yet |
+| Reading aloud | The system's voice reads the page | part: books, a sentence at a time in the system's voice, with the sentence marked. PDFs have none until the module gives the words of a page |
+| Dictionary | Looked a word up online, only when turned on | part: looks a word and its base form up on the device, never online. The app comes with no dictionary yet |
+| Reader settings | Each module's own settings, in Settings | done: letters, margins and space between lines are set once for every module, and each module's own settings are there too |
 | Finished | A book read to its end says so | done |
 | Protected books | Refused, and it says why | module |
 | Safe books | No script, form or address of a book is ever used | module |
@@ -73,8 +73,8 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | Keyboard | Everything can be done with keys; Esc goes back | done |
 | Screen readers | Everything has a name and a role | done |
 | Links | Only web and mail links leave the app | done |
-| Private | Nothing is uploaded, and it works with no network | done |
-| Connect to a server | Reads the books of a WittyMediaServer the person adds | to do: the app host can't sign in to a server yet |
+| Private | Nothing is uploaded unless a server is connected, and it works with no network | done |
+| Connect to a server | Reads the books of a WittyMediaServer the person adds | done: by a code, with copies to read away from it and the place kept on both sides. Notes aren't sent to it |
 | Installers | Windows setup, macOS disk image and ZIP, deb, rpm and AppImage | part: scripts for Windows setup, macOS disk image, deb, rpm, Arch and a tar.gz in place of the AppImage; none has been built |
 | File associations | Offers to open EPUB, PDF and CBZ, and takes over nothing | done |
 | Uninstallers | Ask whether to delete the books and notes too | done |

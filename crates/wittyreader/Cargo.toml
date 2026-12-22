@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 jiff = "1.1"
 log = "0.4"
+miniz_oxide = "0.9"
 percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -21,7 +22,6 @@ witty-credits.workspace = true
 witty-screens.workspace = true
 
 [dev-dependencies]
-miniz_oxide = "0.9"
 crc32fast = "1"
 witty-screens-text.workspace = true
 

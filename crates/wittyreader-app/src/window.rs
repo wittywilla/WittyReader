@@ -6,8 +6,9 @@
 
 use crate::{
     artwork::Artwork,
-    parts,
+    parts::{self, Skin},
     reading::{Around, Asks, Reading},
+    voice::{self, Line, Speaker},
     work::{Done, Work, said},
 };
 use serde_json::Value;
@@ -18,16 +19,17 @@ use std::{
     time::{Duration, Instant},
 };
 use witty_app::{Look, Place};
-use witty_page::{Chrome, Deed, Outcome, Page, Space, app_theme};
+use witty_page::{Chrome, Deed, Outcome, Page, Space};
 use witty_paint::{Pictures, Text};
-use witty_scene::{Action, Direction, NodeId, Rgba, Scene, Theme};
+use witty_scene::{Action, Direction, NodeId, Rgba, Scene};
 use witty_screens::{Action as Does, PropsExt, ServerName, scene as screens};
 use witty_shell::{App, Ask, Event, Geometry, Key, NamedKey, Viewport, Waker};
 use wittyreader::{
     kept,
-    library::{Library, Shelf},
+    library::{self, Library, Shelf},
     notes,
     pages::{self, Seen},
+    server::Step,
     themes,
 };
 
@@ -73,9 +75,9 @@ pub struct Window {
     opening: Option<PathBuf>,
     chrome: Option<Chrome>,
     /// What the menu was made for.
-    framed: Option<(Seen, String)>,
+    framed: Option<(Seen, String, bool)>,
     theme: Arc<screens::Theme>,
-    colours: Theme,
+    skin: Skin,
     /// What the theme was made for.
     themed: Option<(String, String, bool, bool)>,
     dressed: Option<screens::Colour>,
@@ -87,6 +89,8 @@ pub struct Window {
     /// What the app was opened with before the library was there.
     waiting: Vec<PathBuf>,
     locale: String,
+    /// The system's voice, once something was read aloud.
+    speaker: Option<Box<dyn Speaker>>,
 }
 
 fn space(v: &Viewport) -> Space {
@@ -97,6 +101,7 @@ fn space(v: &Viewport) -> Space {
         right_to_left: false,
         reduce_motion: v.comfort.reduce_motion,
         high_contrast: v.comfort.high_contrast,
+        reduce_transparency: v.comfort.reduce_transparency,
         bold_text: v.comfort.bold_text,
         letters: 0,
     }
@@ -110,6 +115,13 @@ fn against(direction: Direction) -> Option<Direction> {
         Direction::Right => Direction::Left,
         _ => return None,
     })
+}
+
+/// Puts in place what a setting says, when it is one of its choices.
+fn style<T: serde::de::DeserializeOwned>(of: &mut T, value: String) {
+    if let Ok(chosen) = serde_json::from_value(value.into()) {
+        *of = chosen;
+    }
 }
 
 /// A name a file can have on every system.
@@ -136,7 +148,7 @@ impl Window {
             opening: None,
             chrome: None,
             framed: None,
-            colours: app_theme(&theme),
+            skin: Skin::of(&theme),
             theme,
             themed: None,
             dressed: None,
@@ -147,6 +159,7 @@ impl Window {
             focused: None,
             waiting: Vec::new(),
             locale: sys_locale::get_locale().unwrap_or_else(|| "en".into()),
+            speaker: None,
         }
     }
 
@@ -170,6 +183,7 @@ impl Window {
             dark: themes::dark(&self.theme),
             locale: self.locale.clone(),
             wears: Some(self.theme.clone()),
+            books: self.shelf.kept.books,
             ..Look::default()
         }
     }
@@ -177,6 +191,44 @@ impl Window {
     fn seen(&self, size: (f32, f32)) -> Seen {
         let look = Look { width: size.0, ..self.look(false) };
         Seen { size, form: look.form().to_owned(), locale: self.locale.clone(), reduce_motion: look.reduce_motion }
+    }
+
+    // Reading aloud.
+
+    /// The system's voice, which starts when it is first needed.
+    fn speaker(&mut self) -> Result<&mut Box<dyn Speaker>, String> {
+        if self.speaker.is_none() {
+            let Some(work) = &self.work else { return Err("The app isn't ready yet.".into()) };
+            self.speaker = Some(voice::speaker(work.told())?);
+        }
+        self.speaker.as_mut().ok_or_else(String::new)
+    }
+
+    /// The voices there are, for the settings.
+    fn list_voices(&mut self) {
+        match self.speaker().map(|s| s.voices()) {
+            Ok(voices) => self.shelf.voices = voices,
+            Err(e) => log::warn!("{e}"),
+        }
+    }
+
+    fn hush(&mut self) {
+        if let Some(s) = &mut self.speaker {
+            s.hush();
+        }
+    }
+
+    /// Says something aloud, in the voice the person chose for its language.
+    fn speak(&mut self, n: u64, text: String, tag: Option<String>, ask: &mut Ask) -> Result<(), String> {
+        let tag = tag.unwrap_or_else(|| self.locale.clone());
+        let of = library::language(&tag);
+        if !self.shelf.kept.voice.heard.contains(&of) {
+            let heard = of.clone();
+            self.change(|k| k.voice.heard.push(heard), ask);
+        }
+        let kept = &self.shelf.kept.voice;
+        let line = Line { n, text, language: tag, voice: kept.chosen.get(&of).cloned(), speed: kept.speed };
+        self.speaker()?.say(line)
     }
 
     // Where the person is.
@@ -239,8 +291,36 @@ impl Window {
         self.trail.push(entry);
         if let Some(m) = module {
             self.visit(id, m, &to);
+        } else if to == pages::VOICE {
+            self.list_voices();
+        } else if to == pages::SERVER {
+            self.look_far();
         } else if to.starts_with(pages::NOTES) || to.starts_with("/page/wittyreader-book") {
             self.read_notes(pages::split(&to).1.get("key").cloned());
+        }
+    }
+
+    /// Asks the server for the books its page lists.
+    fn look_far(&self) {
+        let Some((path, params)) = self.trail.last().map(|e| pages::split(&e.route)) else { return };
+        if path == pages::SERVER && self.shelf.kept.server.is_some() {
+            let given = |k: &str| params.get(k).cloned().unwrap_or_default();
+            let (kind, words) = (given("kind"), given("search"));
+            self.far(|l| async move { l.far_look(&kind, &words).await });
+        }
+    }
+
+    /// Does something with the server. What comes of it arrives as [`Done::Far`].
+    fn far<F>(&self, what: impl FnOnce(Library) -> F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        if let (Some(work), Some(library)) = (&self.work, self.library.clone()) {
+            let doing = what(library);
+            work.start(async move {
+                doing.await;
+                Done::Far
+            });
         }
     }
 
@@ -279,13 +359,17 @@ impl Window {
     /// Closes the open book, and keeps where the person is.
     fn close_book(&mut self, ask: &mut Ask) {
         let Some(book) = self.reading.take() else { return };
+        self.hush();
         if let Some(library) = &self.library {
             library.reached(&book.file, book.book());
             if let Err(e) = library.change(|_| {}) {
                 self.say(e, true, ask);
             }
         }
-        self.read_notes(Some(wittyreader::library::key(&book.file)));
+        self.read_notes(Some(library::key(&book.file)));
+        if let (Some(work), Some(library)) = (&self.work, self.library.clone().filter(|l| l.copy_at(&book.file).is_some())) {
+            work.alter(async move { library.far_sync().await });
+        }
         ask.title("WittyReader");
         ask.refresh();
         self.trail.iter_mut().for_each(Entry::stale);
@@ -437,11 +521,67 @@ impl Window {
                         "look" => k.look = value,
                         "theme" => k.theme = value,
                         "matches" => k.matches = value == "true",
+                        "letters" => style(&mut k.books.letters, value),
+                        "margins" => style(&mut k.books.margins, value),
+                        "lines" => style(&mut k.books.lines, value),
+                        "voiceSpeed" => k.voice.speed = value.parse::<f32>().map_or(1.0, |n| (n / 100.0).clamp(0.5, 2.5)),
                         "textSize" => k.text_size = value.parse::<f32>().map_or(1.0, |n| (n / 100.0).clamp(0.6, 2.5)),
-                        _ => {}
+                        name => match name.strip_prefix("voice-") {
+                            Some(language) if value.is_empty() => _ = k.voice.chosen.remove(language),
+                            Some(language) => _ = k.voice.chosen.insert(language.to_owned(), value),
+                            None => {}
+                        },
                     },
                     ask,
                 );
+            }
+            "hear" => {
+                let words = "This is how books are read to you.".to_owned();
+                if let Err(e) = self.speak(voice::number(), words, Some("en".into()), ask) {
+                    self.say(e, true, ask);
+                }
+            }
+            "serverFind" => {
+                let typed = given("value");
+                if !typed.trim().is_empty() {
+                    self.far(|l| async move { l.far_find(&typed).await });
+                }
+            }
+            "serverPair" => self.far(|l| async move { l.far_pair().await }),
+            "serverCancel" => library.far_cancel(),
+            "serverMore" => self.far(|l| async move { l.far_more().await }),
+            "serverLeave" => work(self, Box::pin(async move { library.far_leave().await })),
+            "serverSync" => work(
+                self,
+                Box::pin(async move {
+                    let words = library.far_sync().await?;
+                    Ok(if words.is_empty() { "The copies and your places are as the server has them.".into() } else { words })
+                }),
+            ),
+            "serverRead" => {
+                let copy = self.shelf.kept.copies.iter().find(|c| c.id == item).map(|c| c.file.clone());
+                match (copy, &self.work) {
+                    (Some(file), _) => self.open(file),
+                    (None, Some(work)) => {
+                        let id = item.to_owned();
+                        work.start(async move {
+                            match library.far_get(&id).await {
+                                Ok(file) => Done::Added(library::Added { files: vec![file.clone()], ..Default::default() }, Some(file)),
+                                Err(e) => Done::Say(Err(e)),
+                            }
+                        });
+                    }
+                    (None, None) => {}
+                }
+            }
+            "serverGet" => {
+                let id = item.to_owned();
+                work(self, Box::pin(async move { library.far_get(&id).await.map(|_| "The book is on this device now.".into()) }));
+            }
+            "serverStop" => library.far_stop(item),
+            "serverDrop" => {
+                let id = item.to_owned();
+                work(self, Box::pin(async move { library.drop_copy(&id).map(|()| "The copy is deleted.".into()) }));
             }
             "start" => {
                 self.change(|k| k.welcomed = true, ask);
@@ -516,6 +656,7 @@ impl Window {
         let pairs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         e.route = pages::address(&path, &pairs);
         e.stale();
+        self.look_far();
     }
 
     /// Carries out an action of a page.
@@ -637,6 +778,28 @@ impl Window {
                 let words = format!("The words are at {} %", (self.shelf.kept.text_size * 100.0).round());
                 ask.announce(words);
             }
+            Asks::Speak(n, s) => {
+                if let Err(e) = self.speak(n, s.text, s.language, ask) {
+                    let stops = self.reading.as_mut().zip(self.work.as_ref()).map(|(book, work)| book.spoken(n, Err(e), work));
+                    self.asks(stops.unwrap_or(Asks::Nothing), ask);
+                }
+            }
+            Asks::Hush => self.hush(),
+            Asks::Mean(words, language) => {
+                if let (Some(work), Some(library)) = (&self.work, self.library.clone()) {
+                    let language = language.unwrap_or_else(|| self.locale.clone());
+                    work.start(async move {
+                        let (looking, asked) = (words.clone(), library);
+                        let how = tokio::task::spawn_blocking(move || asked.dictionaries().look(&language, &looking)).await;
+                        Done::Meant(words, how.unwrap_or_else(|e| Err(format!("The dictionary can't be read: {e}"))))
+                    });
+                }
+            }
+            Asks::Speed(by) => {
+                self.change(|k| k.voice.speed = ((k.voice.speed + by) * 10.0).round().clamp(5.0, 25.0) / 10.0, ask);
+                let again = self.reading.as_mut().map_or(Asks::Nothing, Reading::again);
+                self.asks(again, ask);
+            }
         }
     }
 
@@ -655,12 +818,35 @@ impl Window {
                 let first = self.trail.is_empty();
                 // What the person is changing now is newer than what was read before it.
                 let kept = self.library.as_ref().map(Library::kept).unwrap_or_default();
-                self.shelf = Shelf { kept, ..*shelf };
+                let far = self.library.as_ref().map(Library::far).unwrap_or_default();
+                let voices = std::mem::take(&mut self.shelf.voices);
+                self.shelf = Shelf { kept, far, voices, ..*shelf };
                 self.trail.iter_mut().for_each(Entry::stale);
                 if first {
                     self.go(if self.shelf.kept.welcomed { pages::LIBRARY } else { pages::WELCOME }, ask);
                     let waiting = std::mem::take(&mut self.waiting);
                     self.add(waiting, true, ask);
+                }
+            }
+            Done::Sentence(n, how) => {
+                if let (Some(book), Some(library), Some(work)) = (&mut self.reading, &self.library, &self.work) {
+                    let asks = book.sentence(n, how, library, work);
+                    self.asks(asks, ask);
+                }
+            }
+            Done::Spoken(n, how) => {
+                if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
+                    let asks = book.spoken(n, how, work);
+                    self.asks(asks, ask);
+                }
+            }
+            Done::Far => {
+                let Some(library) = &self.library else { return };
+                let was = matches!(self.shelf.far.step, Step::In(_));
+                (self.shelf.far, self.shelf.kept) = (library.far(), library.kept());
+                self.trail.iter_mut().filter(|e| e.route.starts_with("/page/wittyreader-")).for_each(Entry::stale);
+                if !was && matches!(self.shelf.far.step, Step::In(_)) {
+                    self.look_far();
                 }
             }
             Done::Added(added, open) => {
@@ -693,7 +879,7 @@ impl Window {
                 match opened {
                     Ok(opened) => {
                         self.close_book(ask);
-                        let key = wittyreader::library::key(&file);
+                        let key = library::key(&file);
                         let author = self.shelf.book(&key).map(|b| b.author.clone()).unwrap_or_default();
                         let mut book = Reading::new(file, author, *opened);
                         ask.title(format!("{} – WittyReader", book.title()));
@@ -737,6 +923,11 @@ impl Window {
                     self.asks(asks, ask);
                 }
             }
+            Done::Meant(words, how) => {
+                if let Some(book) = &mut self.reading {
+                    book.meant(words, how);
+                }
+            }
             Done::Marked(how) => {
                 if let Some(book) = &mut self.reading {
                     book.marked();
@@ -772,7 +963,7 @@ impl Window {
         let now = (kept.look.clone(), kept.theme.clone(), kept.matches, v.comfort.light);
         if self.library.is_some() && self.themed.as_ref() != Some(&now) {
             self.theme = Arc::new(themes::worn(&self.data, kept, v.comfort.light));
-            self.colours = app_theme(&self.theme);
+            self.skin = Skin::of(&self.theme);
             self.themed = Some(now);
         }
     }
@@ -789,12 +980,12 @@ impl Window {
 
     fn page_scene(&mut self, v: &Viewport, before: Option<&Scene>, text: &mut Text) -> Scene {
         let (all, seen) = (space(v), self.seen(v.size));
-        let framed = (seen.clone(), self.shelf.kept.look.clone());
+        let framed = (seen.clone(), self.shelf.kept.look.clone(), self.shelf.kept.server.is_some());
         if self.framed.as_ref() != Some(&framed) {
             let menu = pages::menu(&self.shelf, &seen);
             let name = ServerName::plain("WittyReader");
             self.chrome = match self.chrome.take() {
-                Some(old) if self.framed.as_ref().is_some_and(|(_, look)| *look == framed.1) => old.renewed(menu, name, text),
+                Some(old) if self.framed.as_ref().is_some_and(|(_, look, _)| *look == framed.1) => old.renewed(menu, name, text),
                 _ => Chrome::new(menu, name, &all, &self.theme, text),
             };
             self.framed = Some(framed);
@@ -805,7 +996,7 @@ impl Window {
         let look = self.look(false);
         let letters = 14.0 * v.comfort.text_scale;
         let Some(e) = self.trail.last_mut() else {
-            return parts::message(v.size, text, &self.colours, letters, "WittyReader", "Opening your library…");
+            return parts::message(v.size, text, &self.skin, letters, "WittyReader", "Opening your library…");
         };
         if e.seen.as_ref() != Some(&seen) {
             let document = match &e.place {
@@ -839,7 +1030,7 @@ impl Window {
                 (None, Some(_)) => "Loading…",
                 (None, None) => "This page isn't there any more. Escape goes back.",
             };
-            return parts::message(v.size, text, &self.colours, letters, "WittyReader", words);
+            return parts::message(v.size, text, &self.skin, letters, "WittyReader", words);
         };
         page.set_theme(&self.theme, text);
         let room = self.chrome.as_ref().map_or_else(|| all.clone(), |c| c.page_space(page.document()));
@@ -903,18 +1094,18 @@ impl App for Window {
         let letters = 14.0 * v.comfort.text_scale;
         let look = self.look(true);
         let mut scene = if let Some(problem) = &self.problem {
-            parts::message(v.size, text, &self.colours, letters, "WittyReader can't start", problem)
+            parts::message(v.size, text, &self.skin, letters, "WittyReader can't start", problem)
         } else if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
-            let mut around = Around { viewport: v, look: &look, theme: &self.theme, colours: &self.colours, work, art: &mut self.art };
+            let mut around = Around { viewport: v, look: &look, theme: &self.theme, skin: &self.skin, work, art: &mut self.art };
             book.scene(&mut around, before, text)
         } else {
             self.page_scene(v, before, text)
         };
         if let Some((words, bad, _)) = &self.toast {
-            parts::toast(&mut scene, text, &self.colours, letters, words, *bad);
+            parts::toast(&mut scene, text, &self.skin, letters, words, *bad);
         }
         if self.over > 0 {
-            parts::drop_here(&mut scene, text, &self.colours, letters, self.over);
+            parts::drop_here(&mut scene, text, &self.skin, letters, self.over);
         }
         scene
     }
@@ -1028,7 +1219,7 @@ impl App for Window {
         // A module's own page says its pictures by the module's own addresses.
         let of_module = self.trail.last().and_then(|e| e.place.as_ref()).map(|(m, _)| *m).filter(|_| self.reading.is_none());
         let whole = match of_module {
-            Some(m) if url.starts_with("/api/") => wittyreader::library::address(m, url),
+            Some(m) if url.starts_with("/api/") => library::address(m, url),
             _ => url.to_owned(),
         };
         if let (Some(work), Some(library)) = (&self.work, &self.library) {
@@ -1172,6 +1363,7 @@ impl App for Window {
     }
 
     fn closing(&mut self, g: &Geometry) {
+        self.hush();
         let window = kept::Window { size: g.size, position: g.position, fullscreen: g.fullscreen };
         if let Some(library) = &self.library {
             if let Some(book) = &self.reading {

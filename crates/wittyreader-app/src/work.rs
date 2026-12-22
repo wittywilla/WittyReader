@@ -15,15 +15,20 @@ use std::{
 };
 use tokio::{runtime::Runtime, sync::Notify};
 use witty_api::Problem;
-use witty_app::{Event, Hit, Place};
+use witty_app::{Event, Hit, Place, Sentence};
 use witty_shell::Waker;
 use wittyreader::{
+    dictionary,
     library::{Added, Library, Shelf, picture},
+    pages,
     reader::Opened,
 };
 
 /// How long after something changed the library is looked at again: files are often found many at a time.
 const SETTLE: Duration = Duration::from_millis(350);
+
+/// How often the server is asked about the copies while the app is open.
+const RENEW: Duration = Duration::from_secs(3600);
 
 /// Something came of the work.
 pub enum Done {
@@ -43,10 +48,18 @@ pub enum Done {
     Turned(Result<bool, String>),
     /// What was looked for in the open book, and where it is.
     Found(String, Result<Vec<Hit>, String>),
+    /// What a word means, or why that can't be said.
+    Meant(String, Result<dictionary::Found, String>),
     /// The person's marks changed. With words to say, or why it didn't work.
     Marked(Result<String, String>),
     /// A picture was read.
     Picture(String, Option<Decoded>),
+    /// The sentence to say next, for the line with this number. None: the book has no more.
+    Sentence(u64, Result<Option<Sentence>, String>),
+    /// The voice said this line, or can't.
+    Spoken(u64, Result<(), String>),
+    /// Something about the person's server changed.
+    Far,
     /// Something to say: how it went.
     Say(Result<String, String>),
     /// Something to keep in a file the person chooses, by this name.
@@ -105,6 +118,28 @@ impl Work {
                     }
                 });
             }
+            let (far, heard) = (library.clone(), tell.clone());
+            tokio::spawn(async move {
+                loop {
+                    far.far_changed().await;
+                    heard(Done::Far);
+                }
+            });
+            let (far, heard, again) = (library.clone(), tell.clone(), changed.clone());
+            tokio::spawn(async move {
+                far.far_start().await;
+                // Without a server nothing is asked of anyone.
+                loop {
+                    match far.far_sync().await {
+                        Ok(words) if words.is_empty() => {}
+                        how => {
+                            again.notify_one();
+                            heard(Done::Say(how));
+                        }
+                    }
+                    tokio::time::sleep(RENEW).await;
+                }
+            });
             tell(Done::Shelf(Box::new(library.shelf().await)));
             let (adopted, again) = (library.clone(), changed.clone());
             tokio::spawn(async move {
@@ -136,6 +171,12 @@ impl Work {
         self.runtime.spawn(async move { tell(what.await) });
     }
 
+    /// What the voice tells when it said something.
+    pub fn told(&self) -> crate::voice::Told {
+        let tell = self.teller();
+        Arc::new(move |n, how| tell(Done::Spoken(n, how)))
+    }
+
     /// Does something to the library, says how it went, and has it looked at again.
     pub fn alter(&self, what: impl Future<Output = Result<String, String>> + Send + 'static) {
         let (tell, changed) = (self.teller(), self.changed.clone());
@@ -158,6 +199,11 @@ impl Work {
         let library = library.clone();
         self.start(async move {
             let read = async {
+                if let Some(id) = pages::far_cover(&address) {
+                    let bytes = library.far_picture(&id, size.0.clamp(64, 2000)).await;
+                    let bytes = bytes.map_err(|e| log::warn!("A cover isn't there: {e}")).ok()?;
+                    return tokio::task::spawn_blocking(move || decode(&bytes, size)).await.ok()?;
+                }
                 let (module, address) = if address.starts_with("data:") { (0, address.as_str()) } else { picture(&address)? };
                 let bytes = library.reader().modules().get(module)?.read(address).await;
                 let bytes = bytes.map_err(|p| log::warn!("A picture isn't there: {}", said(&p))).ok()?;
