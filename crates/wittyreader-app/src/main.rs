@@ -54,6 +54,7 @@ fn main() {
         size: Some(window.map_or((1180.0, 780.0), |w| w.size)),
         position: window.and_then(|w| w.position),
         fullscreen: window.is_some_and(|w| w.fullscreen),
+        own_frame: false,
     };
     let modules = modules();
     let ran = witty_shell::run(NAME, options, move |waker| Box::new(window::Window::new(modules, data, waker)));

@@ -14,8 +14,8 @@ NOTICE file, in documentation, or in an "About" display.
 WittyReader comes with the WittyEbook, WittyPDF and WittyComics modules
 (Copyright 2026 WittyWilla and contributors, GNU Affero General Public License
 v3.0 or later), which run as programs of their own and stay under that licence.
-It is built with WittyMediaSDK (AGPL-3.0-or-later) and the window and drawing
-crates of WittyMediaClient (GPL-3.0), by the same authors. AGPL-3.0 and GPL-3.0
+It is built with WittyMediaSDK (AGPL-3.0-or-later, its window and drawing
+crates GPL-3.0), by the same authors. AGPL-3.0 and GPL-3.0
 are compatible (GPL-3.0 section 13), and the source of all of them is public.
 
 Every other part, with its version, its licence in full and where its source is,

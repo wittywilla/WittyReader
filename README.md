@@ -2,7 +2,7 @@
 
 Read and annotate books, PDFs and comics on your own device, with no server and nothing uploaded. You need it if you want the Witty readers without running a WittyMediaServer.
 
-It's a standalone app for Windows, macOS and Linux, not a server module. It's part of the [WittyMediaServer](https://github.com/wittywilla/WittyMediaServer) family ([wittymediaserver.com](https://wittymediaserver.com)): it reads with the same reader modules as the server, and draws its pages with the same crates and themes as WittyMediaClient.
+It's a standalone app for Windows, macOS and Linux, not a server module. It's part of the [WittyMediaServer](https://github.com/wittywilla/WittyMediaServer) family ([wittymediaserver.com](https://wittymediaserver.com)): it reads with the same reader modules as the server, and draws its pages with the same crates and themes as the family's other apps.
 
 **0.10.0 is being built.** It compiles, and its readers open books without a window. The window itself has not been tried on any system yet, and there are no downloads.
 
@@ -69,7 +69,7 @@ It builds the app and its readers into `out/`, which runs from there. [packaging
 How it is put together:
 
 - `crates/wittyreader` is all of it but the window: the library, the notes, the app's pages and the modules, through `witty-app` of [WittyMediaSDK](https://github.com/wittywilla/WittyMediaSDK).
-- `crates/wittyreader-app` is the window, on WittyMediaClient's `witty-shell` and `witty-page`.
+- `crates/wittyreader-app` is the window, on WittyMediaSDK's `witty-shell` and `witty-page`.
 - `cargo run -p wittyreader --example proof -- <folder of modules> <an empty folder>` opens a made-up book, PDF and comic with no window, and checks that each opens again where it was left.
 - `WITTYREADER_MODULES` names another folder of modules, and `WITTY_APP_DATA` another folder for what the app keeps.
 

@@ -469,6 +469,17 @@ impl Window {
                         if url.is_empty() { e.stale() } else { e.more.push(url) }
                     }
                 }
+                // What is due by itself: once is enough while an answer is on its way.
+                Outcome::Reread(url) => {
+                    if let Some(e) = self.trail.last_mut().filter(|e| !e.more.contains(&url)) {
+                        e.more.push(url);
+                    }
+                }
+                Outcome::RereadPage => {
+                    if let Some(e) = self.trail.last_mut() {
+                        e.stale();
+                    }
+                }
                 Outcome::Focus(id) => ask.focus(id),
                 Outcome::Say(words) => ask.announce(words),
                 Outcome::Again => {
