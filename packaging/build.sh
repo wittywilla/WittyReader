@@ -3,7 +3,7 @@
 #   <output>/wittyreader[.exe]   the program
 #   <output>/modules/<id>/       each reader, built for this system, with its credits
 #   <output>/credits/            what the app itself is made with, and the licences
-# It needs Rust, Node.js 22, git and unzip, and nothing on the computer the app is for. packaging/modules.txt says which readers.
+# It needs Rust, Node.js 26, git and unzip, and nothing on the computer the app is for. packaging/modules.txt says which readers.
 # MODULES=<folder> takes their code from there (a folder WittyPDF and so on) instead of fetching it.
 set -euo pipefail
 mkdir -p "$1"
