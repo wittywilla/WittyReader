@@ -101,6 +101,7 @@ fn space(v: &Viewport) -> Space {
         right_to_left: false,
         reduce_motion: v.comfort.reduce_motion,
         high_contrast: v.comfort.high_contrast,
+        reduce_transparency: v.comfort.reduce_transparency,
         bold_text: v.comfort.bold_text,
         letters: 0,
     }
