@@ -1,48 +1,13 @@
 # Troubleshooting
 
-### "This browser cannot show EPUB books here"
+**“WittyReader can't start”.** The message says why. If it is about its readers, the `modules` folder beside the app is missing or damaged: install it again. Your notes are kept somewhere else.
 
-EPUBs are shown through the app's service worker, which browsers only allow on **https** or
-`localhost` addresses, and not in some private-browsing modes. Open WittyReader from an https
-address, or leave private browsing. PDFs and comics still work either way.
+**A book says Not found.** Its file was moved, renamed or is on a drive that isn't connected. Connect it, or add the file again at its new place.
 
-### A book won't open: "is not a book WittyReader can open"
+**A file isn't opened.** A copy-protected book, a PDF with a password, and a PDF over 200 MB aren't opened. The message says which it is.
 
-WittyReader opens EPUB, PDF and CBZ files. Other formats and `.cbr` and `.cb7` comics aren't
-supported yet. Books with copy protection (DRM) are refused. A file can also be damaged; try
-downloading it again.
+**A new file isn't in the library.** Is it in one of your **Folders**? **Look again** looks at once.
 
-### A PDF says it cannot be opened
+**My settings were put aside.** The file they are in was damaged, so the app began a new one. The old one is beside it in [the app's folder](Installing-and-removing).
 
-Password-protected PDFs aren't supported yet. Remove the password with the tool that made the
-PDF, or open it elsewhere.
-
-### My library is empty after clearing browser data
-
-The library lives in the browser's storage for the site, so clearing it removes books and notes.
-Add the books again, then import any notes you exported (**Import → Import notes…**). See
-[Notes and backups](Notes-and-backups).
-
-### The Define button is missing
-
-Turn on **Settings → Look up words online**. It appears for selections of up to three words.
-English definitions only, for now.
-
-### Read aloud doesn't speak
-
-Read aloud uses your device's voices. Check that your system has a voice installed for the
-book's language and that the sound is up. Some browsers need you to click on the page once first.
-
-### My pen draws when I want to select text
-
-A pen writes at any time by default. To make it select text instead, open the ink toolbar (the **pen** button),
-choose **⋯**, and turn off **Draw with a pen any time**.
-
-### My hand leaves marks / my finger won't draw
-
-**Only a pen draws** turns itself on the first time a pen touches the page, so fingers turn pages
-instead of drawing. To draw with a finger, turn it off in the ink toolbar's **⋯** settings.
-
-### The app looks out of date after an update
-
-Close all WittyReader windows and open it again while online.
+Anything else: [open an issue](https://github.com/wittywilla/WittyReader/issues/new/choose), with the last lines of `reader.log`.

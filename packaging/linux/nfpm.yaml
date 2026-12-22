@@ -1,0 +1,31 @@
+# The .deb, .rpm and Arch packages, made by package.sh with nfpm.
+name: wittyreader
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: text
+maintainer: WittyWilla <wittywilla@users.noreply.github.com>
+description: Read books, PDFs and comics on your own device
+homepage: https://github.com/wittywilla/WittyReader
+license: GPL-3.0-or-later
+contents:
+  - src: ${STAGE}/app/
+    dst: /opt/wittyreader
+    type: tree
+  - src: /opt/wittyreader/wittyreader
+    dst: /usr/bin/wittyreader
+    type: symlink
+  - src: ${STAGE}/share/
+    dst: /usr/share
+    type: tree
+scripts:
+  postinstall: packaging/linux/refresh.sh
+  postremove: packaging/linux/after-remove.sh
+# The readers and everything else come with the app. These two are what every desktop has already.
+overrides:
+  deb:
+    depends: [libudev1, xdg-utils]
+  rpm:
+    depends: [systemd-libs, xdg-utils]
+  archlinux:
+    depends: [systemd-libs, xdg-utils]

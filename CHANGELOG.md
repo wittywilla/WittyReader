@@ -3,6 +3,19 @@
 What changed in WittyReader, newest first. What changed before it had a repository of its own is in the
 [WittyMediaServer changelog](https://github.com/wittywilla/WittyMediaServer/blob/master/CHANGELOG.md).
 
+## 0.10.0-alpha (not released yet)
+
+- **A new app, written in Rust.** There is no browser inside any more: the window, the text and the pages are drawn by the same
+  crates as WittyMediaClient, and look the same on Windows, macOS and Linux. Nothing has to be installed beside it.
+- **Your files stay where they are.** The app no longer copies them. Add files, or a **folder** it keeps looking through.
+- **The reader modules of the server read your books**, the very same programs, with your notes kept in the same form.
+- **Zoom** in PDFs and comics, and a **text size** for books.
+- **A backup of every note in one file**, which brings them back on another device to the same books, never twice.
+- **Every part's licence** can be read in About WittyReader.
+- **Gone:** the web app, as a server's own pages read books in a browser. **Not there yet:** reading aloud, the dictionary, reading
+  from a server you add, and highlights in PDFs.
+- The library of the older app isn't taken over: add your files again. Its notes can't be brought in.
+
 ## 0.2.0 (not released yet)
 
 - **A new icon** in the WittyMediaServer family's look: a ring with an open book inside and a coral dot, on the dark tile, at every size each system asks for (favicon, home-screen and maskable icons, and the desktop app's icons for macOS, Windows and Linux), with a disk-image background and installer pictures. All are drawn by WittyMediaServer's genicon: `scripts/sync-brand.sh` redraws them.

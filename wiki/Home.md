@@ -1,39 +1,17 @@
 # WittyReader
 
-WittyReader is a reading app for **EPUB books, PDFs and CBZ comics** that keeps everything on
-your own device. It's built for real reading and study:
-
-- a library of your books;
-- book view and typography you can set to your own taste;
-- highlights with notes and colour meanings;
-- handwriting with pen pressure;
-- notes you can export and take with you.
+WittyReader reads **EPUB books, PDFs and CBZ comics** on your own device, with your highlights, notes, bookmarks and drawings. Nothing is uploaded, and it works with no network.
 
 ## Guide
 
-- [Getting started](Getting-started): open WittyReader, install it, add your first book.
-- [Installing and removing](Installing-and-removing): the installers, where everything is kept, removing all of it.
-- [Your library](Your-library): covers, progress, supported files, removing books.
-- [Reading](Reading): how books, PDFs and comics work, with links to each reader's full guide.
-- [Notes and backups](Notes-and-backups): where notes live, export, import, moving devices.
-- [Privacy and security](Privacy-and-security): what stays on the device and how books are
-  kept in check.
-- [Hosting and building](Hosting-and-building): run your own copy.
+- [Getting started](Getting-started): your first book.
+- [Installing and removing](Installing-and-removing): the installers, and where everything is kept.
+- [Your library](Your-library): files, folders, search and sorting.
+- [Reading](Reading): turning pages, highlighting and drawing.
+- [Notes and backups](Notes-and-backups): every note, export, and moving to another device.
+- [Privacy and security](Privacy-and-security)
 - [Troubleshooting](Troubleshooting)
 
 ## Part of the Witty family
 
-WittyReader is built from three reader plugins, which also power the Books libraries of
-[WittyMediaServer](https://github.com/wittywilla/WittyMediaServer):
-
-| Plugin | Reads | Guide |
-|---|---|---|
-| WittyEbook | EPUB books | [wiki](https://github.com/wittywilla/WittyEbook/wiki) |
-| WittyPDF | PDFs | [wiki](https://github.com/wittywilla/WittyPDF/wiki) |
-| WittyComics | Comics and manga | [wiki](https://github.com/wittywilla/WittyComics/wiki) |
-| WittyInk | Highlights, notes and handwriting for all of them | [wiki](https://github.com/wittywilla/WittyInk/wiki) |
-
-If you want your books and notes on every device (phone, tablet, computer, TV), WittyMediaServer
-keeps them on your own server and syncs your place and notes per account. The WittyReader desktop
-app can also read a server's books: add it in **Settings → Servers** and approve the device from
-one already signed in. Your own library stays on the device either way.
+The app reads with the same modules as [WittyMediaServer](https://github.com/wittywilla/WittyMediaServer): [WittyEbook](https://github.com/wittywilla/WittyEbook/wiki), [WittyPDF](https://github.com/wittywilla/WittyPDF/wiki) and [WittyComics](https://github.com/wittywilla/WittyComics/wiki). If you want your books and notes on every device, the server keeps them and syncs your place.

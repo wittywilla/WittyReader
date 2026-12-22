@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=WittyReader
+GenericName=Book reader
+Comment=Read books, PDFs and comics on your own device
+Exec=wittyreader %F
+Icon=com.wittywilla.wittyreader
+Terminal=false
+Categories=Office;Viewer;Literature;
+Keywords=book;ebook;epub;pdf;comic;cbz;read;notes;
+MimeType=application/epub+zip;application/pdf;application/vnd.comicbook+zip;application/x-cbz;
+SingleMainWindow=true

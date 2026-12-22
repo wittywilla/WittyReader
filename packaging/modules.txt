@@ -1,0 +1,5 @@
+# The modules that come with the app: ID, repository and commit. packaging/build.sh builds them.
+# Raise a commit here to bring a newer one.
+wittyebook https://github.com/wittywilla/WittyEbook b75997cd2eab3403d9e3b70be5065951eaa2ecb3
+wittypdf https://github.com/wittywilla/WittyPDF 7d9bfecd1cb18e6d6ea3f50598ad440aecc8efcb
+wittycomics https://github.com/wittywilla/WittyComics 2fa9bc63153de9c23759481554d6b82d8f71140a

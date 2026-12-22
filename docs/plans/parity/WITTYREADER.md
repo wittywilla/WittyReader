@@ -8,74 +8,83 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 
 | Feature | What it does | State |
 | --- | --- | --- |
-| Add books | A button, Ctrl+O and a page to choose files | to do |
-| Drop | Files dropped anywhere on the window are added | to do |
-| Open with | A file handed over by the system opens straight away; several are added | to do |
-| File types | EPUB, PDF and CBZ | to do |
-| Continue reading | The book read last, with how far, at the top | to do |
-| Search | By title and author | to do |
-| Filter | Books, PDFs or comics | to do |
-| Sort | Recently read, recently added, title, author | to do |
-| Shelf | Books by series and by author | to do |
-| A book's page | Read or continue, export its notes, remove it, and its notes below | to do |
-| Covers and titles | From the file: EPUB metadata, a PDF's first page, ComicInfo.xml | to do |
-| Made-up cover | A book without a cover gets one with its title | to do |
-| No doubles | The same file added again is the same book | to do |
+| Add books | A button, Ctrl+O and a page to choose files | done |
+| Drop | Files dropped anywhere on the window are added | done |
+| Open with | A file handed over by the system opens straight away; several are added | done |
+| File types | EPUB, PDF and CBZ | done |
+| Continue reading | The book read last, with how far, at the top | done |
+| Search | By title and author | done |
+| Filter | Books, PDFs or comics | done |
+| Sort | Recently read, recently added, title, author | done |
+| Shelf | Books by series and by author | done |
+| A book's page | Read or continue, export its notes, remove it, and its notes below | done |
+| Covers and titles | From the file: EPUB metadata, a PDF's first page, ComicInfo.xml | module |
+| Made-up cover | A book without a cover gets one with its title | part: a book icon with the title under it, not a drawn cover |
+| No doubles | The same file added again is the same book | done: by its place on the device |
 | Own copy | The app copied each file into its data folder | gone: files stay where they are, and folders can be added |
-| Empty library | Says how to begin | to do |
+| Empty library | Says how to begin | done |
 
 ## Reading
 
 | Feature | What it does | State |
 | --- | --- | --- |
-| EPUB | Pages by tapping the edges, arrows and keys; the middle opens the menus | to do |
-| PDF | Pages, read in pieces so a large file opens fast | to do |
-| Comics | A page at a time, from the side the comic is read from | to do |
-| Where you stopped | Every book opens where it was left | to do |
-| Contents | Jump to a chapter or a page | to do |
-| Search in a book | Finds words and goes to them | to do |
-| Highlights and notes | In colours, with words of your own | to do |
-| Bookmarks | Mark a page and go back to it | to do |
-| Pen | Drawing on a page, with pressure | to do |
-| Citations | Copy a quote with where it is from | to do |
-| Reading aloud | The system's voice reads the page | to do |
-| Dictionary | Looks a word up online, only when turned on | to do |
-| Reader settings | Each module's own settings, in Settings | to do |
-| Finished | A book read to its end says so | to do |
-| Protected books | Refused, and it says why | to do |
-| Safe books | No script, form or address of a book is ever used | to do |
+| EPUB | Pages by tapping the edges, arrows and keys; the middle opens the menus | done |
+| PDF | Pages, read in pieces so a large file opens fast | part: a page at a time, and the module holds a file of up to 200 MB whole |
+| Comics | A page at a time, from the side the comic is read from | done |
+| Where you stopped | Every book opens where it was left | done |
+| Contents | Jump to a chapter or a page | done |
+| Search in a book | Finds words and goes to them | done |
+| Highlights and notes | In colours, with words of your own | part: books. PDFs have none until the module says where its words are |
+| Bookmarks | Mark a page and go back to it | done |
+| Pen | Drawing on a page, with pressure | part: books and PDFs. Comics have none until the module says how large its pages are |
+| Citations | Copy a quote with where it is from | done |
+| Reading aloud | The system's voice reads the page | to do: the shared crates have no voice yet |
+| Dictionary | Looks a word up online, only when turned on | to do: a module's to offer; none does yet |
+| Reader settings | Each module's own settings, in Settings | part: every module's settings are there, but the app's own pages don't use their fonts and margins yet |
+| Finished | A book read to its end says so | done |
+| Protected books | Refused, and it says why | module |
+| Safe books | No script, form or address of a book is ever used | module |
 
 ## Notes
 
 | Feature | What it does | State |
 | --- | --- | --- |
-| Every note | One page of the notes of every book | to do |
-| Filters | By book, type and colour, or only with a written note | to do |
-| Search | In quotes, notes and titles | to do |
-| Export | As Markdown, or a backup to import again | to do |
-| Import | Adds notes from another device to the same books, never twice | to do |
+| Every note | One page of the notes of every book | done |
+| Filters | By book, type and colour, or only with a written note | done |
+| Search | In quotes, notes and titles | done |
+| Export | As Markdown, or a backup to import again | done |
+| Import | Adds notes from another device to the same books, never twice | done |
 
 ## How it looks
 
 | Feature | What it does | State |
 | --- | --- | --- |
-| Looks | 14 finishes of the app | to do |
-| Themes | 15 sets of colours, or the Look's own | to do |
-| Match this device | Dark or light, as the system is | to do |
-| Imported themes | A ZIP that sets variables only | to do |
-| First start | Asks which Look and theme | to do |
+| Looks | 14 finishes of the app | done |
+| Themes | 15 sets of colours, or the Look's own | done |
+| Match this device | Dark or light, as the system is | done |
+| Imported themes | A ZIP that sets variables only | done |
+| First start | Asks which Look and theme | done |
 
 ## The app
 
 | Feature | What it does | State |
 | --- | --- | --- |
-| One window | A second start hands its files to the first | to do |
-| Keyboard | Everything can be done with keys; Esc goes back | to do |
-| Screen readers | Everything has a name and a role | to do |
-| Links | Only web and mail links leave the app | to do |
-| Private | Nothing is uploaded, and it works with no network | to do |
-| Connect to a server | Reads the books of a WittyMediaServer the person adds | to do |
-| Installers | Windows setup, macOS disk image and ZIP, deb, rpm and AppImage | to do |
-| File associations | Offers to open EPUB, PDF and CBZ, and takes over nothing | to do |
-| Uninstallers | Ask whether to delete the books and notes too | to do |
+| One window | A second start hands its files to the first | done |
+| Keyboard | Everything can be done with keys; Esc goes back | done |
+| Screen readers | Everything has a name and a role | done |
+| Links | Only web and mail links leave the app | done |
+| Private | Nothing is uploaded, and it works with no network | done |
+| Connect to a server | Reads the books of a WittyMediaServer the person adds | to do: the app host can't sign in to a server yet |
+| Installers | Windows setup, macOS disk image and ZIP, deb, rpm and AppImage | part: scripts for Windows setup, macOS disk image, deb, rpm, Arch and a tar.gz in place of the AppImage; none has been built |
+| File associations | Offers to open EPUB, PDF and CBZ, and takes over nothing | done |
+| Uninstallers | Ask whether to delete the books and notes too | done |
 | On the web | The app as a web page that works offline | gone: the server's own pages read books in a browser |
+
+## New in the Rust app
+
+| Feature | What it does | State |
+| --- | --- | --- |
+| Folders | A folder is looked through, and new files in it appear on their own | done |
+| Text size | The words of books, from 60 to 250 % | done |
+| Zoom | PDFs and comics up to six times, by fingers, wheel or keys | done |
+| Licences | Every part the app is made with, and its licence, in About | done |

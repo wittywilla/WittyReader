@@ -1,12 +1,5 @@
-node_modules/
-dist/
-release/
-*.key
-*.tsbuildinfo
-go.work
-go.work.sum
-.claude/
-.dev-modules
-desktop/out/
-desktop/out-upgrade/
 target/
+out/
+dist/
+*.key
+.claude/

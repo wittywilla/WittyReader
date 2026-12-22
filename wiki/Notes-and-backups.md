@@ -1,62 +1,9 @@
 # Notes and backups
 
-## Where your notes live
+**Notes** in the menu has every highlight, note, bookmark and drawing of every book. Filter them by book, type or colour, or search in them. Press one to open its book there.
 
-Highlights, notes, bookmarks, handwriting and reading positions are saved **on this device, in
-this browser**, the moment you make them. There is no account and no cloud copy.
+- **Export as Markdown** writes all notes, as text for any other app. A book's own page exports only its own.
+- **Save a backup** writes all of them to one file.
+- **Bring in notes** reads such a file, on this device or another. Notes go to the books of the same title and author, and one that is there already isn't added again. Add the books first.
 
-This means:
-
-- your notes are private to this device;
-- they're lost if the browser's data for the site is cleared, the browser is uninstalled, or
-  the device is reset;
-- another browser on the same computer has its own separate library, and so does the installed app;
-- with the installed app, they're lost if you say yes when removing it asks about them: see
-  [Installing and removing](Installing-and-removing).
-
-**Export the notes you care about**, especially before clearing browser data or changing devices.
-
-## Export a book's notes (to keep or move)
-
-On a book's page, choose **Export notes**. WittyReader saves `Title - notes.json`. It contains
-everything you made in that book:
-
-- highlights with their colours and notes;
-- bookmarks;
-- handwriting.
-
-It also records which book they belong to.
-
-## Every note at once
-
-**Notes** in the top bar lists every highlight, bookmark and drawing from every book. Filter by
-book, type or colour, show only those with a written note, or search. **Export as Markdown** saves
-what's shown as one readable file; **Export as backup (JSON)** saves one notes file per book, in a
-ZIP when there are several.
-
-## Import notes
-
-1. Add the same book to WittyReader on the new device (or after clearing data).
-2. Open **Import → Import notes…** and choose the `.json` file.
-
-WittyReader matches the notes to the book by its file fingerprint, or by its title if you're
-using a different copy. Notes already in the book aren't added twice, so importing the same file
-again is safe.
-
-## A readable summary (Markdown)
-
-Inside a book, open the notes panel **☰** and choose **Export**. This saves `Title - notes.md`,
-a readable document that works well in note-taking apps:
-
-- one heading per chapter or page;
-- your highlights as quotes, with their colour meanings and notes;
-- bookmarks;
-- a count of handwritten strokes.
-
-It's for reading and writing up. To move notes back into WittyReader, use the `.json` export.
-
-## Moving to WittyMediaServer
-
-[WittyMediaServer](https://github.com/wittywilla/WittyMediaServer) uses the same readers and
-keeps notes per account, synced to every device. Importing WittyReader's notes files into the
-server is planned.
+The notes themselves are in [the app's folder](Installing-and-removing). There is no copy anywhere else.

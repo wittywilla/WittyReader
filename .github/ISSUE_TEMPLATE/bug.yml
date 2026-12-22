@@ -27,16 +27,16 @@ body:
     id: version
     attributes:
       label: Version of WittyReader
-      description: Shown in the server under Settings → Modules, or in the app's About page.
+      description: Settings → About WittyReader.
     validations:
       required: true
   - type: input
-    id: server
+    id: system
     attributes:
-      label: WittyMediaServer version and system
-      placeholder: 0.9.4-alpha on Windows, Linux, macOS, FreeBSD or Docker
+      label: Your system
+      placeholder: Windows 11, macOS 15, or a Linux and its desktop
   - type: textarea
     id: logs
     attributes:
       label: Logs
-      description: A sanitised support bundle from Settings → WittyLog, or the lines from around the time it happened.
+      description: The lines from around the time it happened, of reader.log in the app's folder. They can hold names of your files.

@@ -13,9 +13,15 @@ publish = false
 [workspace.dependencies]
 witty-api = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "1a48f7a96185fcec5dd194e1b4852981763abf12" }
 witty-app = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "1a48f7a96185fcec5dd194e1b4852981763abf12" }
-witty-host = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "1a48f7a96185fcec5dd194e1b4852981763abf12" }
+witty-credits = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "1a48f7a96185fcec5dd194e1b4852981763abf12" }
 witty-screens = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "1a48f7a96185fcec5dd194e1b4852981763abf12" }
 witty-screens-text = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "1a48f7a96185fcec5dd194e1b4852981763abf12" }
+
+# The window, and how it draws: the same crates as every Witty app's.
+witty-page = { git = "https://github.com/wittywilla/WittyMediaClient", rev = "7092b2f4a07862e493cf228a6fe473ecfc189951" }
+witty-paint = { git = "https://github.com/wittywilla/WittyMediaClient", rev = "7092b2f4a07862e493cf228a6fe473ecfc189951" }
+witty-scene = { git = "https://github.com/wittywilla/WittyMediaClient", rev = "7092b2f4a07862e493cf228a6fe473ecfc189951" }
+witty-shell = { git = "https://github.com/wittywilla/WittyMediaClient", rev = "7092b2f4a07862e493cf228a6fe473ecfc189951" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -9,12 +9,15 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+jiff = "0.2"
+log = "0.4"
+percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 witty-api.workspace = true
 witty-app.workspace = true
-witty-host.workspace = true
+witty-credits.workspace = true
 witty-screens.workspace = true
 
 [dev-dependencies]

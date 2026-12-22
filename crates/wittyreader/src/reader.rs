@@ -74,15 +74,20 @@ impl Reader {
         all
     }
 
-    /// Opens a file straight from the disk, where the person stopped in it. The module whose reader names its
-    /// ending is asked first, then every other one: some open files by other names too.
-    pub async fn open(&self, file: &Path, look: &Look) -> Result<Opened, Problem> {
+    /// The modules in the order a file is offered to them: those whose reader names its ending first, for some
+    /// open files by other names too.
+    pub fn order(&self, file: &Path) -> Vec<usize> {
         let ending = ending(file);
         let reads = |m: &App| m.manifest().extends.readers.iter().any(|r| r.formats.iter().any(|f| f.eq_ignore_ascii_case(&ending)));
         let mut order: Vec<usize> = (0..self.modules.len()).collect();
         order.sort_by_key(|i| !reads(&self.modules[*i]));
+        order
+    }
+
+    /// Opens a file straight from the disk, where the person stopped in it.
+    pub async fn open(&self, file: &Path, look: &Look) -> Result<Opened, Problem> {
         let mut last = None;
-        for i in order {
+        for i in self.order(file) {
             match self.modules[i].open(file).await {
                 Ok(route) => return self.show(i, &route, look).await,
                 // Not one of this module's: the next may read it.

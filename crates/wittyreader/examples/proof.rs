@@ -2,14 +2,18 @@
 // Copyright (C) 2026 WittyWilla and contributors
 
 //! Opens a comic, a book and a paper this program makes up itself, with no window and no library: draws each,
-//! turns a page, closes everything, starts again and looks whether each is where it was left.
+//! turns a page, bookmarks it, highlights and writes on it where the module takes that, closes everything, starts
+//! again and looks whether each is where it was left with all that was written in it.
 //!
 //! ```bash
 //! cargo run --example proof -- <folder of modules> <an empty folder to work in>
 //! ```
 
-use std::{error::Error, path::{Path, PathBuf}};
-use witty_app::{Look, Turn};
+use std::{
+    error::Error,
+    path::{Path, PathBuf},
+};
+use witty_app::{Book, Look, Stroke, Tool, Turn};
 use witty_screens::scene::{Paint, Scene};
 use witty_screens_text::Text;
 use wittyreader::reader::Reader;
@@ -95,7 +99,10 @@ fn paper() -> Vec<u8> {
     ];
     for i in 0..3 {
         let words = format!("BT /F1 32 Tf 60 700 Td (A made-up paper, page {}) Tj ET", i + 1);
-        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", 5 + 2 * i));
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+            5 + 2 * i
+        ));
         objects.push(format!("<< /Length {} >>\nstream\n{words}\nendstream", words.len()));
     }
     let (mut out, mut table) = (String::from("%PDF-1.4\n"), String::new());
@@ -121,11 +128,45 @@ fn shows(s: &Scene<'_>) -> (String, Vec<String>) {
     (words.trim().chars().take(90).collect(), pictures)
 }
 
-async fn look_at(r: &Reader, file: &Path, turn: bool, text: &mut Text) -> Result<(f64, String), Failed> {
-    let said = |p: witty_api::Problem| format!("{}: {} ({})", p.title, p.detail, p.code);
+fn said(p: witty_api::Problem) -> String {
+    format!("{}: {} ({})", p.title, p.detail, p.code)
+}
+
+/// Writes in a book what its module takes.
+async fn write_in(book: &Book, text: &mut Text) -> Result<(), Failed> {
+    if book.keeps_marks() {
+        book.toggle_bookmark().await.map_err(said)?;
+    }
+    if book.takes_selections() && book.select((40.0, 60.0), (400.0, 160.0), text).is_some() {
+        book.highlight("green", "A made-up note").await.map_err(said)?;
+    }
+    if book.takes_ink() {
+        let points = vec![[200.0, 200.0, 0.3], [240.0, 260.0, 0.6], [300.0, 220.0, 0.9]];
+        let line = Stroke { id: 0, tool: Tool::Pen, width: 3.0, opacity: 1.0, color: "#0a84ff".into(), points };
+        let mark = book.written(&line, text).map_err(said)?;
+        book.add_mark(&mark).await.map_err(said)?;
+    }
+    Ok(())
+}
+
+/// What is written in a book.
+fn written(book: &Book, text: &mut Text) -> String {
+    let mut kinds: Vec<String> =
+        book.marks().iter().map(|m| format!("{} {:?} {:?}", m.kind, m.quote.chars().take(30).collect::<String>(), m.note)).collect();
+    kinds.sort();
+    format!("{kinds:?}, and {} lines on this page", book.strokes(text).len())
+}
+
+async fn look_at(r: &Reader, file: &Path, turn: bool, text: &mut Text) -> Result<(f64, String, String), Failed> {
     let look = Look { width: 900.0, height: 700.0, text_scale: 1.0, locale: "en".into(), ..Look::default() };
     let o = r.open(file, &look).await.map_err(said)?;
-    println!("  {:?} by {}, {} parts, contents {:?}", o.book.title(), r.modules()[o.module].name(), o.book.len(), o.book.contents().iter().map(|c| &c.title).collect::<Vec<_>>());
+    println!(
+        "  {:?} by {}, {} parts, contents {:?}",
+        o.book.title(),
+        r.modules()[o.module].name(),
+        o.book.len(),
+        o.book.contents().iter().map(|c| &c.title).collect::<Vec<_>>()
+    );
     for i in 0..if turn { 2 } else { 1 } {
         let (words, pictures) = o.book.draw(&look, text, shows);
         for p in &pictures {
@@ -137,8 +178,13 @@ async fn look_at(r: &Reader, file: &Path, turn: bool, text: &mut Text) -> Result
             return Err("there was no page to turn to".into());
         }
     }
+    if turn {
+        write_in(&o.book, text).await?;
+    }
     let (words, _) = o.book.draw(&look, text, shows);
-    Ok((o.book.place().0, words))
+    let written = written(&o.book, text);
+    println!("    written: {written}");
+    Ok((o.book.place().0, words, written))
 }
 
 async fn run(modules: &Path, work: &Path) -> Result<(), Failed> {
@@ -148,7 +194,7 @@ async fn run(modules: &Path, work: &Path) -> Result<(), Failed> {
         .map(|(n, b)| std::fs::write(work.join(n), b).map(|()| work.join(n)))
         .collect::<Result<_, _>>()?;
     let mut text = Text::default();
-    let mut left: Vec<Result<(f64, String), String>> = Vec::new();
+    let mut left: Vec<Result<(f64, String, String), String>> = Vec::new();
     for again in [false, true] {
         let (r, wrong) = Reader::start(modules, &work.join("data"))?;
         println!("{} modules, for {:?}. Wrong: {wrong:?}", r.modules().len(), r.endings());
@@ -158,7 +204,9 @@ async fn run(modules: &Path, work: &Path) -> Result<(), Failed> {
             match (&at, again) {
                 (Err(e), _) => println!("  FAILED: {e}"),
                 (_, false) => {}
-                (now, true) => println!("  {}", if *now == left[i] { "WHERE IT WAS LEFT" } else { "FAILED: somewhere else" }),
+                (now, true) => {
+                    println!("  {}", if *now == left[i] { "WHERE IT WAS LEFT" } else { "FAILED: something is not as it was left" })
+                }
             }
             if !again {
                 left.push(at);

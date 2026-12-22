@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A comic, for the systems that don't know the ending. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.comicbook+zip">
+    <comment>Comic</comment>
+    <sub-class-of type="application/zip"/>
+    <alias type="application/x-cbz"/>
+    <glob pattern="*.cbz"/>
+  </mime-type>
+</mime-info>
