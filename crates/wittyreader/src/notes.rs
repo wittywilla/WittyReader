@@ -83,7 +83,7 @@ pub fn made(m: &Mark) -> Option<Timestamp> {
 
 /// A day as people write it, where the person is.
 pub fn day(t: Timestamp) -> String {
-    t.to_zoned(TimeZone::system()).strftime("%-d %B %Y").to_string()
+    t.to_zoned_datetime(TimeZone::system()).strftime("%-d %B %Y").to_string()
 }
 
 /// What a mark is called.
