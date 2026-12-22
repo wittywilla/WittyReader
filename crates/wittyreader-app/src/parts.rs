@@ -31,7 +31,6 @@ pub fn id(part: &str) -> NodeId {
 pub struct Skin {
     /// The colours the window itself has.
     pub window: Theme,
-    pub background: Rgba,
     pub card: Rgba,
     pub border: Rgba,
     pub text: Rgba,
@@ -77,7 +76,6 @@ impl Skin {
         let weight = |name: &str, usual: u16| theme.weights.get(name).copied().unwrap_or(usual);
         Self {
             window: app_theme(theme),
-            background: colour("bg"),
             card: role("Button", "surface"),
             border: colour("border"),
             text: role("Button", "text"),
