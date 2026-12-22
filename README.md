@@ -2,7 +2,7 @@
 
 Read and annotate books, PDFs and comics on your own device, with no server and nothing uploaded. You need it if you want the Witty readers without running a WittyMediaServer.
 
-It's a standalone app for Windows, macOS and Linux, not a server module. It's part of the [WittyMediaServer](https://github.com/wittywilla/WittyMediaServer) family ([wittymediaserver.com](https://wittymediaserver.com)): it reads with the same reader modules as the server, and draws its pages with the same crates and themes as WittyMediaClient.
+It's a standalone app for Windows, macOS and Linux, not a server module. It's part of the [WittyMediaServer](https://github.com/wittywilla/WittyMediaServer) family ([wittymediaserver.com](https://wittymediaserver.com)): it reads with the same reader modules as the server, and draws its pages with the same crates and themes as the family's other apps.
 
 **0.10.0 is being built.** It compiles, and its readers open books without a window. The window itself has not been tried on any system yet, and there are no downloads.
 
@@ -20,6 +20,13 @@ It's a standalone app for Windows, macOS and Linux, not a server module. It's pa
 - **Contents, search, bookmarks, and a zoom** or text size.
 - **Highlights and notes** in books, with quotes you can copy with their source, and a **pen** with pressure in books and PDFs.
 
+- **Read aloud** in your system's own voices, a sentence at a time, at your speed.
+- **Look up a word** on your device. No dictionary comes with the app yet.
+
+**Your own server**
+
+- Connect a WittyMediaServer with a code, read its books here, and keep copies for when you are away from it. Your place is the same on both.
+
 **Notes**
 
 - Every note of every book on one page, with filters and a search. Export them as Markdown, or as a backup to bring in on another device.
@@ -30,7 +37,7 @@ It's a standalone app for Windows, macOS and Linux, not a server module. It's pa
 
 **Private**
 
-- Nothing is uploaded, there is no account, and it works with no network. Copy-protected (DRM) books are refused.
+- Nothing is uploaded, there is no account, and it works with no network. Only if you connect a server of your own does the app talk to it, and to nothing else. Copy-protected (DRM) books are refused.
 
 What the older app could do, and what this one can so far, is in [the parity list](docs/plans/parity/WITTYREADER.md). The guides are in [wiki/](wiki/Home.md).
 
@@ -46,6 +53,9 @@ What the older app could do, and what this one can so far, is in [the parity lis
 | Ctrl+T | Contents |
 | Ctrl+Z | Take back the last line you drew |
 | Ctrl+C | Copy the words you selected |
+| Ctrl+E | Look up the word you selected |
+| Ctrl+L | Read aloud, or stop |
+| Ctrl+P | Pause the voice, or go on |
 | Ctrl++, Ctrl+−, Ctrl+0 | Larger, smaller, as usual |
 | Ctrl+, | Settings |
 | Esc | Back: closes what is open, then the book |
@@ -69,8 +79,9 @@ It builds the app and its readers into `out/`, which runs from there. [packaging
 How it is put together:
 
 - `crates/wittyreader` is all of it but the window: the library, the notes, the app's pages and the modules, through `witty-app` of [WittyMediaSDK](https://github.com/wittywilla/WittyMediaSDK).
-- `crates/wittyreader-app` is the window, on WittyMediaClient's `witty-shell` and `witty-page`.
+- `crates/wittyreader-app` is the window, on WittyMediaSDK's `witty-shell` and `witty-page`.
 - `cargo run -p wittyreader --example proof -- <folder of modules> <an empty folder>` opens a made-up book, PDF and comic with no window, and checks that each opens again where it was left.
+- `cargo run --release -p wittyreader --example dictionary -- <folder> <notice> <version> en.wittydict` makes a dictionary of an Open English Wordnet (JSON) you have. The app reads those in `dictionaries`, beside its modules or in its own folder.
 - `WITTYREADER_MODULES` names another folder of modules, and `WITTY_APP_DATA` another folder for what the app keeps.
 
 ## Releasing

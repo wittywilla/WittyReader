@@ -8,9 +8,14 @@
 use crate::{
     library::{Shelf, Shown},
     notes::{self, Note},
+    server::Step,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::OnceLock};
+use witty_app::{
+    BookStyle,
+    server::{Known, Remote},
+};
 use witty_screens::{
     Action, Control, Document, Each, EnumOption, Facet, Item, ItemAction, Menu, ModuleSet, ModuleUi, NavItem, Navigation, Page, Props,
     PropsExt, RenderContext, Resolver, Section, SectionItems, SourceError, SourceRequest, SourceResult, Viewport,
@@ -28,9 +33,28 @@ pub const WELCOME: &str = "/page/wittyreader-welcome";
 pub const SETTINGS: &str = "/page/wittyreader-settings";
 /// Every note.
 pub const NOTES: &str = "/page/wittyreader-notes";
+/// The person's server.
+pub const SERVER: &str = "/page/wittyreader-server";
+/// Reading aloud.
+pub const VOICE: &str = "/page/wittyreader-voice";
 
-const SOURCES: [&str; 10] = ["reading", "books", "groups", "notes", "about-book", "folders", "settings", "look", "facts", "credits"];
-const COMMANDS: [&str; 14] = [
+const SOURCES: [&str; 14] = [
+    "reading",
+    "books",
+    "groups",
+    "notes",
+    "about-book",
+    "folders",
+    "settings",
+    "look",
+    "facts",
+    "credits",
+    "voice",
+    "server",
+    "server-books",
+    "about-remote",
+];
+const COMMANDS: [&str; 25] = [
     "addFiles",
     "addFolder",
     "removeFolder",
@@ -45,6 +69,17 @@ const COMMANDS: [&str; 14] = [
     "set",
     "start",
     "openNote",
+    "hear",
+    "serverFind",
+    "serverPair",
+    "serverCancel",
+    "serverLeave",
+    "serverSync",
+    "serverMore",
+    "serverRead",
+    "serverGet",
+    "serverStop",
+    "serverDrop",
 ];
 
 /// Who a page is drawn for: the window, and what the person asked of their system.
@@ -81,6 +116,21 @@ pub fn address(path: &str, query: &[(&str, &str)]) -> String {
 /// A book's own page.
 pub fn book(key: &str) -> String {
     address("/page/wittyreader-book", &[("key", key)])
+}
+
+/// A book of the server's.
+pub fn remote(id: &str) -> String {
+    address("/page/wittyreader-remote", &[("id", id)])
+}
+
+/// The address of a cover of the server's, for the whole app.
+fn far_picture(id: &str) -> String {
+    if id.is_empty() { String::new() } else { format!("/far/{}", witty_api::rt::escape(id)) }
+}
+
+/// The cover of the server's an address is of.
+pub fn far_cover(address: &str) -> Option<String> {
+    address.strip_prefix("/far/").map(unescape)
 }
 
 /// A book, open.
@@ -188,6 +238,105 @@ fn card(b: &Shown, action: Action) -> Item {
     item
 }
 
+fn far_card(shelf: &Shelf, b: &Remote) -> Item {
+    let here = shelf.kept.copies.iter().any(|c| c.id == b.id);
+    let mut item = Item {
+        id: b.id.clone(),
+        kind: "book".into(),
+        title: b.title.clone(),
+        subtitle: match shelf.far.getting.get(&b.id) {
+            Some(percent) => format!("On its way, {percent} %"),
+            None if here => "On this device".into(),
+            None => String::new(),
+        },
+        year: b.year.unwrap_or_default(),
+        watched: b.read,
+        icon: if b.kind == "comic" { "comic" } else { "book" }.into(),
+        action: Some(Action::navigate(remote(&b.id))),
+        ..Item::default()
+    };
+    if !b.cover.is_empty() {
+        item.images.insert("poster".into(), far_picture(&b.cover));
+    }
+    item
+}
+
+/// The page of the server, as it stands.
+fn server_page(shelf: &Shelf) -> Vec<Section> {
+    let far = &shelf.far;
+    let mut s = Vec::new();
+    if !far.problem.is_empty() {
+        s.push(section("problem", "Notice", json!({"tone": "danger", "title": "That didn't work", "text": far.problem})));
+    }
+    let busy = |words: &str| section("busy", "Notice", json!({"tone": "info", "title": words}));
+    let known = |k: &Known| format!("{} at {}", if k.name.is_empty() { "A WittyMediaServer" } else { &k.name }, k.address);
+    match &far.step {
+        Step::Out => {
+            s.push(text(
+                "lead",
+                "Read the books of your own WittyMediaServer here, also when you are away from it. The app only talks to the server you name, and it never asks for your password: you approve it at the server.",
+            ));
+            if far.busy {
+                s.push(busy("Looking for it…"));
+            }
+            s.push(filled("address", "List", json!({}), "server"));
+        }
+        Step::Found(k) => {
+            s.push(section("found", "Notice", json!({"tone": "success", "title": known(k), "text": "Is this your server? The short key below is shown in its settings too: the two are the same when nobody is in between."})));
+            s.push(section("key", "Code", json!({"text": k.fingerprint, "label": "The server's key"})));
+            if far.busy {
+                s.push(busy("Asking for a code…"));
+            }
+            s.push(row(
+                "tools",
+                vec![
+                    button("pair", "Connect", "plug", "serverPair", true),
+                    button("cancel", "Not this one", "close", "serverCancel", false),
+                ],
+            ));
+        }
+        Step::Code(k, p) => {
+            let words = format!(
+                "Sign in to {} in a browser or its app, and approve this code there as a new device. This page goes on by itself.",
+                known(k)
+            );
+            s.push(text("lead", &words));
+            s.push(section("code", "Code", json!({"text": p.code, "label": "Code"})));
+            if let Some(pin) = &p.pin {
+                s.push(section("pin", "Code", json!({"text": pin, "label": "PIN, if you are asked for one"})));
+            }
+            s.push(row("tools", vec![button("cancel", "Cancel", "close", "serverCancel", false)]));
+        }
+        Step::Lost(k) => {
+            let words = "Copies that are here can be read until they run out. Connect again to renew them, to get others and to keep your place the same.";
+            s.push(section(
+                "lost",
+                "Notice",
+                json!({"tone": "warning", "title": format!("You are signed out of {}", known(k)), "text": words}),
+            ));
+            if far.busy {
+                s.push(busy("Asking for a code…"));
+            }
+            s.push(row("tools", vec![button("pair", "Connect again", "plug", "serverPair", true)]));
+            s.push(filled("rows", "List", json!({}), "server"));
+        }
+        Step::In(_) => {
+            s.push(section("search", "SearchBox", json!({"placeholder": "Title", "target": "books", "minLength": 1})));
+            s.push(section("filter", "FilterBar", json!({"target": "books", "fields": ["kind"], "sorts": [], "showCount": false})));
+            if far.busy && far.books.is_empty() {
+                s.push(busy("Asking the server…"));
+            }
+            let none = if far.busy { "" } else { "The server has no book like that." };
+            s.push(filled("books", "Grid", json!({"cardStyle": "book", "emptyText": none}), "server-books"));
+            if far.next.is_some() {
+                s.push(row("on", vec![button("more", "Show more", "plus", "serverMore", false)]));
+            }
+            s.push(filled("rows", "List", json!({"title": "This server"}), "server"));
+        }
+    }
+    s
+}
+
 fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>) -> Option<Page> {
     let given = |k: &str| params.get(k).map_or("", String::as_str);
     let empty = shelf.books.is_empty() && shelf.folders.is_empty();
@@ -199,7 +348,7 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>) -> Option
     };
     let (title, icon, sections) = match id.strip_prefix("wittyreader-")? {
         "library" if empty => {
-            let words = "Add books, PDFs and comics, or a folder of them. They stay where they are on this device, and nothing is ever sent anywhere. You can also drop files on this window.";
+            let words = "Add books, PDFs and comics, or a folder of them. They stay where they are on this device, and nothing is sent anywhere. You can also drop files on this window.";
             ("Library".into(), "book", vec![text("lead", words), add()])
         }
         "library" => {
@@ -304,11 +453,31 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>) -> Option
             ];
             ("How it looks".into(), "settings", s)
         }
+        "voice" => {
+            let s = vec![
+                text("lead", "Books are read aloud by the voices of this device. The app sends nothing anywhere for it."),
+                filled("rows", "List", json!({}), "voice"),
+                row("tools", vec![button("hear", "Hear it", "play", "hear", false)]),
+            ];
+            ("Reading aloud".into(), "mic", s)
+        }
+        "server" => ("Your server".into(), "devices", server_page(shelf)),
+        "remote" => {
+            let id = given("id");
+            let title = Data { shelf, params }.remote()?.title;
+            let mut s = vec![section("header", "DetailHeader", json!({"actions": [], "facts": ["year"]}))];
+            if let Some(percent) = shelf.far.getting.get(id) {
+                let words = format!("On its way, {percent} %");
+                s.push(section("way", "Notice", json!({"tone": "info", "title": words, "text": "You can go on using the app."})));
+            }
+            s.push(filled("facts", "List", json!({"title": "About this book"}), "about-remote"));
+            (title, "book", s)
+        }
         "welcome" => {
             let s = vec![
                 text(
                     "lead",
-                    "Books, PDFs and comics from this device, with your notes in them. Everything stays here: there is no account, and nothing is sent anywhere.",
+                    "Books, PDFs and comics from this device, with your notes in them. Everything stays here: there is no account, and nothing is sent anywhere unless you connect a server of your own.",
                 ),
                 filled("rows", "List", json!({"title": "How should it look?"}), "look"),
                 row("start", vec![button("start", "Start", "book", "start", true)]),
@@ -349,6 +518,7 @@ fn places() -> &'static [Page] {
             page("shelf", "Series and authors", "collection"),
             page("notes", "Notes", "list"),
             page("folders", "Folders", "folder"),
+            page("server", "Your server", "devices"),
         ]
     })
 }
@@ -510,8 +680,119 @@ impl Data<'_> {
         }
         let folder = b.file.parent().unwrap_or(Path::new("")).display().to_string();
         let name = b.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        out.extend(self.shelf.kept.copies.iter().find(|c| c.file == b.file).map(|c| self.lasts(c)));
         let show = (!b.missing).then(|| command("reveal").with("key", b.key.as_str()));
         out.push(line("file", "folder", &name, &folder, show));
+        out
+    }
+
+    /// The book of the server's the page is about: one that was listed, or a copy.
+    fn remote(&self) -> Option<Remote> {
+        let id = self.given("id");
+        let copy = || {
+            let c = self.shelf.kept.copies.iter().find(|c| c.id == id)?;
+            Some(Remote { id: c.id.clone(), title: c.title.clone(), read: c.done, ..Remote::default() })
+        };
+        self.shelf.far.books.iter().find(|b| b.id == id).cloned().or_else(copy)
+    }
+
+    fn about_remote(&self) -> Vec<Item> {
+        let Some(b) = self.remote() else { return Vec::new() };
+        let kind = if b.kind == "comic" { "Comic" } else { "Book" };
+        let mut out = vec![line("kind", "book", kind, if b.read { "Finished" } else { "" }, None)];
+        if let Some(c) = self.shelf.kept.copies.iter().find(|c| c.id == b.id) {
+            if !c.author.is_empty() {
+                out.push(line("author", "collection", &c.author, "", None));
+            }
+            out.push(self.lasts(c));
+        } else {
+            let words = "It is brought to this device first, and can then be read without the server too.";
+            out.push(line("far", "devices", "On your server", words, None));
+        }
+        out
+    }
+
+    /// Until when a copy can be read.
+    fn lasts(&self, c: &crate::kept::Copy) -> Item {
+        let now = jiff::Timestamp::now();
+        let (title, words) = match c.ends.filter(|_| c.may_read(now)) {
+            Some(ends) => ("A copy from your server", format!("Can be read without it until {}", notes::day(ends))),
+            None => ("This copy ran out", "The server has to be asked before it opens again".into()),
+        };
+        line("copy", "download", title, &words, Some(Action::navigate(SERVER)))
+    }
+
+    fn server(&self) -> Vec<Item> {
+        let far = &self.shelf.far;
+        match &far.step {
+            Step::Out => {
+                let field = Control {
+                    kind: "field".into(),
+                    name: "address".into(),
+                    value: Some("".into()),
+                    placeholder: "192.168.1.20 or books.example.org".into(),
+                    input: "url".into(),
+                    max_length: 300,
+                    save: Some(command("serverFind")),
+                    ..Control::default()
+                };
+                vec![Item { control: Some(field), ..line("address", "", "Address of the server", "Type it and press Return", None) }]
+            }
+            Step::Found(_) | Step::Code(..) => Vec::new(),
+            Step::In(k) | Step::Lost(k) => {
+                let copies = self.shelf.kept.copies.len();
+                let count = match copies {
+                    0 => "No copies on this device yet".to_owned(),
+                    1 => "1 copy on this device".to_owned(),
+                    n => format!("{n} copies on this device"),
+                };
+                let question = "Sign out of this server? Its copies on this device are deleted. Your notes stay.".to_owned();
+                let mut out = vec![line("who", "user", &k.person, &format!("{} at {}", k.name, k.address), None)];
+                if matches!(far.step, Step::In(_)) {
+                    out.push(line(
+                        "copies",
+                        "download",
+                        &count,
+                        "Renew them now, and make your places the same",
+                        Some(command("serverSync")),
+                    ));
+                }
+                out.push(line("leave", "signout", "Sign out", "", Some(asked(command("serverLeave"), question))));
+                out
+            }
+        }
+    }
+
+    fn voice(&self) -> Vec<Item> {
+        let kept = &self.shelf.kept.voice;
+        let speed = Control {
+            kind: "slider".into(),
+            value: Some(json!((kept.speed * 100.0).round())),
+            min: Some(50.0),
+            max: Some(250.0),
+            step: 10.0,
+            unit: "%".into(),
+            ..Control::default()
+        };
+        let mut out = vec![set("voiceSpeed", "Speed", "", speed)];
+        // Systems have voices for dozens of languages: those of the books are asked for, and the device's own.
+        let mut languages: Vec<&str> = kept.heard.iter().map(String::as_str).collect();
+        if languages.is_empty() {
+            languages.push("en");
+        }
+        for language in languages {
+            let own = self.shelf.voices.iter().filter(|v| crate::library::language(&v.language) == language);
+            let mut options = vec![option("", "The system's own")];
+            options.extend(own.map(|v| option(&v.id, &format!("{} ({})", v.name, v.language))));
+            let control = Control {
+                kind: "select".into(),
+                value: Some(kept.chosen.get(language).cloned().unwrap_or_default().into()),
+                options,
+                ..Control::default()
+            };
+            let title = format!("Voice for {}", crate::library::language_name(language));
+            out.push(set(&format!("voice-{language}"), &title, "", control));
+        }
         out
     }
 
@@ -519,7 +800,9 @@ impl Data<'_> {
         let go = |to: &str| Some(Action::navigate(to));
         let mut out = vec![
             line("folders", "folder", "Folders", "Where the app looks for books", go("/page/wittyreader-folders")),
-            line("look", "settings", "How it looks", "Look, theme and the size of the words", go("/page/wittyreader-look")),
+            line("look", "settings", "How it looks", "Look and theme, and the words of books", go("/page/wittyreader-look")),
+            line("voice", "mic", "Reading aloud", "The voice, and how fast", go(VOICE)),
+            line("server", "devices", "Your server", "Read the books of a WittyMediaServer of your own", go(SERVER)),
         ];
         for (i, name) in self.shelf.modules.iter().enumerate() {
             out.push(line(&format!("module{i}"), "settings", name, "How it reads", go(&format!("/module/{i}"))));
@@ -549,6 +832,11 @@ impl Data<'_> {
             unit: "%".into(),
             ..Control::default()
         };
+        let BookStyle { letters, margins, lines } = kept.books;
+        let chosen = |v: Value| v.as_str().unwrap_or_default().to_owned();
+        let of = |all: [(&str, &str); 3]| all.iter().map(|(v, l)| option(v, l)).collect::<Vec<_>>();
+        let kinds =
+            vec![option("serif", "With serifs"), option("plain", "Plain"), option("narrow", "Narrow"), option("even", "Typewriter")];
         vec![
             set("look", "Look", "How the pages and the menu are made", select(&kept.look, looks)),
             set("theme", "Theme", "The colours", select(&kept.theme, themes)),
@@ -559,6 +847,19 @@ impl Data<'_> {
                 Control { kind: "switch".into(), value: Some(kept.matches.into()), ..Control::default() },
             ),
             set("textSize", "Size of the words in books", "", size),
+            set("letters", "Letters of books", "", select(&chosen(json!(letters)), kinds)),
+            set(
+                "margins",
+                "Margins of books",
+                "Beside the words, and around pages that are pictures when they are wide",
+                select(&chosen(json!(margins)), of([("slim", "Slim"), ("usual", "Usual"), ("wide", "Wide")])),
+            ),
+            set(
+                "lines",
+                "Space between lines",
+                "",
+                select(&chosen(json!(lines)), of([("close", "Close"), ("usual", "Usual"), ("open", "Open")])),
+            ),
         ]
     }
 
@@ -623,6 +924,10 @@ impl Resolver for Data<'_> {
             "look" => self.look(),
             "facts" => self.facts(),
             "credits" => self.credits(),
+            "voice" => self.voice(),
+            "server" => self.server(),
+            "server-books" => self.shelf.far.books.iter().map(|b| far_card(self.shelf, b)).collect(),
+            "about-remote" => self.about_remote(),
             _ => Vec::new(),
         };
         let total = items.len();
@@ -635,7 +940,6 @@ impl Resolver for Data<'_> {
     }
 
     fn subject(&self) -> Result<Item, SourceError> {
-        let b = self.shelf.book(self.given("key")).ok_or(SourceError::NotFound)?;
         let act = |id: &str, label: &str, icon: &str, action: Action| ItemAction {
             id: id.into(),
             label: label.into(),
@@ -643,6 +947,31 @@ impl Resolver for Data<'_> {
             action: Some(action),
             ..ItemAction::default()
         };
+        if let Some(b) = self.remote() {
+            let with = |op: &str| {
+                let mut c = command(op);
+                c.item.clone_from(&b.id);
+                c
+            };
+            let here = self.shelf.kept.copies.iter().any(|c| c.id == b.id);
+            let way = self.shelf.far.getting.contains_key(&b.id);
+            let mut item = far_card(self.shelf, &b);
+            item.actions = match (here, way) {
+                (_, true) => vec![act("stop", "Stop", "close", with("serverStop"))],
+                (true, _) => {
+                    let question =
+                        format!("Delete the copy of {} from this device? It stays on the server, and so do your notes here.", b.title);
+                    vec![
+                        act("read", "Read", "book", with("serverRead")),
+                        act("drop", "Delete the copy", "close", asked(with("serverDrop"), question)),
+                    ]
+                }
+                _ => vec![act("read", "Read", "book", with("serverRead")), act("get", "Keep for later", "download", with("serverGet"))],
+            };
+            item.action = None;
+            return Ok(item);
+        }
+        let b = self.shelf.book(self.given("key")).ok_or(SourceError::NotFound)?;
         let with = |op: &str| command(op).with("key", b.key.as_str());
         let label = if b.done || b.reached >= 1.0 {
             "Read again"
@@ -656,7 +985,11 @@ impl Resolver for Data<'_> {
             actions.push(act("read", label, "book", Action::navigate(read(&b.key))));
         }
         actions.push(act("export", "Export its notes", "share", with("exportBook")));
-        let question = format!("Take {} out of the library? Its file stays, and so do your notes.", b.title);
+        let question = if self.shelf.kept.copies.iter().any(|c| c.file == b.file) {
+            format!("Delete the copy of {} from this device? It stays on the server, and so do your notes here.", b.title)
+        } else {
+            format!("Take {} out of the library? Its file stays, and so do your notes.", b.title)
+        };
         actions.push(act("remove", "Remove", "close", asked(with("remove"), question)));
         let mut item = card(b, Action::navigate(read(&b.key)));
         (item.actions, item.action) = (actions, None);
@@ -673,6 +1006,7 @@ impl Resolver for Data<'_> {
         let one = |id: &String| {
             Some(match id.as_str() {
                 "format" => facet(id, "Kind", vec![option("book", "Books"), option("pdf", "PDFs"), option("comic", "Comics")]),
+                "kind" => facet(id, "Kind", vec![option("book", "Books"), option("comic", "Comics")]),
                 "state" => {
                     facet(id, "Read", vec![option("new", "Not started"), option("started", "Started"), option("finished", "Finished")])
                 }
@@ -746,8 +1080,11 @@ pub fn menu(shelf: &Shelf, seen: &Seen) -> Menu {
     let params = BTreeMap::new();
     let data = Data { shelf, params: &params };
     let ctx = context(&data, seen);
-    let items =
-        places().iter().map(|p| NavItem { id: p.id.clone(), kind: "page".into(), page: p.id.clone(), ..NavItem::default() }).collect();
+    let items = places()
+        .iter()
+        .filter(|p| p.id != "wittyreader-server" || shelf.kept.server.is_some())
+        .map(|p| NavItem { id: p.id.clone(), kind: "page".into(), page: p.id.clone(), ..NavItem::default() })
+        .collect();
     let mut menu = render_navigation(&Navigation { items, ..Navigation::default() }, &|id| places().iter().find(|p| p.id == id), &[], &ctx);
     menu.shell = ctx.experience.map(|look| shell_for(look, &seen.form));
     menu
@@ -781,13 +1118,33 @@ mod tests {
     fn every_page_draws_with_books_and_without() {
         let seen = Seen { size: (1200.0, 800.0), form: "desktop".into(), locale: "en".into(), reduce_motion: false };
         for shelf in [shelf(), Shelf::default()] {
-            for id in ["library", "shelf", "notes", "folders", "settings", "look", "welcome", "about", "credits"] {
+            for id in ["library", "shelf", "notes", "folders", "settings", "look", "voice", "server", "welcome", "about", "credits"] {
                 assert!(page(&shelf, &format!("/page/wittyreader-{id}"), &seen).is_some(), "{id}");
             }
             assert!(page(&shelf, &book("z"), &seen).is_none(), "a book that isn't there has no page");
         }
         assert!(page(&shelf(), &book("a"), &seen).is_some());
         assert_eq!(menu(&shelf(), &seen).items.len(), 5);
+    }
+
+    #[test]
+    fn the_server_s_page_draws_at_every_step_and_only_then_is_in_the_menu() {
+        let seen = Seen { size: (400.0, 800.0), form: "phone".into(), locale: "en".into(), reduce_motion: true };
+        let known = Known { address: "http://nas:9797".into(), name: "Home".into(), person: "Nobody".into(), ..Known::default() };
+        let mut shelf = shelf();
+        let before = menu(&shelf, &seen).items.len();
+        shelf.far.books = vec![Remote { id: "7".into(), kind: "book".into(), title: "The well".into(), ..Remote::default() }];
+        for step in [Step::Out, Step::Found(known.clone()), Step::Lost(known.clone()), Step::In(known.clone())] {
+            shelf.far.step = step;
+            for problem in ["", "It is away."] {
+                shelf.far.problem = problem.into();
+                assert!(page(&shelf, SERVER, &seen).is_some());
+            }
+        }
+        assert!(page(&shelf, &remote("7"), &seen).is_some());
+        assert!(page(&shelf, &remote("8"), &seen).is_none());
+        shelf.kept.server = Some(known);
+        assert_eq!(menu(&shelf, &seen).items.len(), before + 1);
     }
 
     #[test]

@@ -4,11 +4,13 @@
 //! The buttons, fields and lines of what the app draws itself: the bars around an open book, and what it says.
 //! Everything has a name and a role, and everything can be reached with keys.
 
+use witty_page::app_theme;
 use witty_paint::Text;
 use witty_scene::{
     Access, Action, Align, Axis, Checked, EVERYTHING, Fill, Focus, NodeId, Paint, Rect, Rgba, Role, Scene, Scroller, TextMeasure,
     TextStyle, Theme, When,
 };
+use witty_screens::scene as screens;
 
 /// The node the parts of an open book's screen say they are of.
 pub const READ: &str = "read";
@@ -21,6 +23,99 @@ pub fn press(part: impl Into<String>) -> Action {
 /// The ID of a part.
 pub fn id(part: &str) -> NodeId {
     NodeId::of(&format!("{READ}/{part}"))
+}
+
+/// What the app's own parts are drawn with. Every colour, corner and weight is the theme's, by the roles the shared
+/// components have in it, so these parts look like the pages around them in every Look and theme.
+#[derive(Clone, Debug)]
+pub struct Skin {
+    /// The colours the window itself has.
+    pub window: Theme,
+    pub background: Rgba,
+    pub card: Rgba,
+    pub border: Rgba,
+    pub text: Rgba,
+    pub text_secondary: Rgba,
+    /// Accent as something filled, and what is on it.
+    pub accent: Rgba,
+    pub on_accent: Rgba,
+    /// Accent as words.
+    pub accent_text: Rgba,
+    pub accent_hover: Rgba,
+    /// What is chosen: its ground, its line and its words.
+    pub selected: Rgba,
+    pub selected_line: Rgba,
+    pub danger: Rgba,
+    pub danger_tint: Rgba,
+    pub hover: Rgba,
+    pub pressed: Rgba,
+    /// The line around what can be pressed, and around what is typed into.
+    pub outline: Rgba,
+    pub field_line: Rgba,
+    pub hint: Rgba,
+    /// The empty part of a bar.
+    pub track: Rgba,
+    /// What is under a dialog.
+    pub scrim: Rgba,
+    /// Corners.
+    pub button: f32,
+    pub field: f32,
+    pub row: f32,
+    pub sheet: f32,
+    pub dialog: f32,
+    /// How heavy words that stand out are, and headings.
+    pub strong: u16,
+    pub heading: u16,
+}
+
+impl Skin {
+    /// A theme's.
+    pub fn of(theme: &screens::Theme) -> Self {
+        let colour = |token: &str| Rgba(theme.colour(token).parts());
+        let role = |component: &str, role: &str| Rgba(theme.role(component, role).parts());
+        let corner = |token: &str| theme.shape.get(token).copied().unwrap_or_default();
+        let weight = |name: &str, usual: u16| theme.weights.get(name).copied().unwrap_or(usual);
+        Self {
+            window: app_theme(theme),
+            background: colour("bg"),
+            card: role("Button", "surface"),
+            border: colour("border"),
+            text: role("Button", "text"),
+            text_secondary: role("ListItem", "secondaryText"),
+            accent: role("Button", "accent"),
+            on_accent: role("Button", "onAccent"),
+            accent_text: colour("accentText"),
+            accent_hover: role("Button", "accentHover"),
+            selected: role("ListItem", "selected"),
+            selected_line: colour("accentLine"),
+            danger: role("Button", "danger"),
+            danger_tint: role("Button", "dangerTint"),
+            hover: role("Button", "hover"),
+            pressed: role("Button", "pressed"),
+            outline: role("Button", "outline"),
+            field_line: role("SearchBox", "fieldOutline"),
+            hint: role("SearchBox", "hintText"),
+            track: role("ListItem", "progressTrack"),
+            scrim: colour("overlay"),
+            button: corner("button"),
+            field: corner("field"),
+            row: corner("row"),
+            sheet: corner("sheet"),
+            dialog: corner("dialog"),
+            strong: weight("strong", 600),
+            heading: weight("heading", 700),
+        }
+    }
+
+    /// Words that stand out.
+    pub fn strong(&self, size: f32, colour: Rgba) -> TextStyle {
+        TextStyle { weight: self.strong, ..TextStyle::new(size, colour) }
+    }
+
+    /// A heading.
+    pub fn title(&self, size: f32) -> TextStyle {
+        TextStyle { weight: self.heading, ..TextStyle::new(size, self.text) }
+    }
 }
 
 /// How a button looks and what it says of itself.
@@ -43,7 +138,7 @@ pub struct Draw<'a> {
     /// The letters.
     pub text: &'a mut Text,
     /// The colours.
-    pub theme: &'a Theme,
+    pub theme: &'a Skin,
     /// How large words are.
     pub size: f32,
     /// What is drawn from now on is in this scroller.
@@ -53,7 +148,7 @@ pub struct Draw<'a> {
 
 impl<'a> Draw<'a> {
     /// Starts drawing.
-    pub fn new(scene: &'a mut Scene, text: &'a mut Text, theme: &'a Theme, size: f32) -> Self {
+    pub fn new(scene: &'a mut Scene, text: &'a mut Text, theme: &'a Skin, size: f32) -> Self {
         Self { scene, text, theme, size, scroller: None, order: 0 }
     }
 
@@ -94,33 +189,41 @@ impl<'a> Draw<'a> {
         (self.measure(label, &style, 10_000.0).0 + self.size * 1.6).ceil()
     }
 
+    /// What a part looks like under the pointer, and while it is pressed.
+    fn states(&mut self, part: &str, rect: Rect, corner: f32, over: Rgba) {
+        for (name, colour, when) in [("over", over, When::Hovered(id(part))), ("down", self.theme.pressed, When::Pressed(id(part)))] {
+            let paint = Paint::Box { fill: Fill::Solid(colour), radius: corner, border: None };
+            self.scene.push(&format!("{READ}/{part}/{name}"), rect, self.scroller, paint).when = when;
+        }
+    }
+
     /// A button.
     pub fn button(&mut self, part: &str, group: &str, rect: Rect, label: &str, how: How) {
-        let on = how.on == Some(true) || how.main;
-        let (ground, ink) = if on { (self.theme.accent, self.theme.on_accent) } else { (self.theme.card, self.theme.text) };
-        let ink = if how.danger { self.theme.danger } else { ink };
-        let border = (!on && !how.left).then_some((1.0, self.theme.border));
+        let t = self.theme;
+        // What is on has the shared tint of what is chosen, and the one to press the accent.
+        let (ground, ink, line) = match how {
+            How { main: true, .. } => (t.accent, t.on_accent, None),
+            How { on: Some(true), .. } => (t.selected, t.text, Some((1.0, t.selected_line))),
+            How { danger: true, .. } => (t.card, t.danger, Some((1.0, t.outline))),
+            How { left: true, .. } => (t.card, t.text, None),
+            _ => (t.card, t.text, Some((1.0, t.outline))),
+        };
         let focus = self.focus(group);
-        let node = self.scene.push(
-            &Self::key(part),
-            rect,
-            self.scroller,
-            Paint::Box { fill: Fill::Solid(ground), radius: self.size * 0.5, border },
-        );
+        let paint = Paint::Box { fill: Fill::Solid(ground), radius: t.button, border: line };
+        let node = self.scene.push(&Self::key(part), rect, self.scroller, paint);
         (node.focus, node.action) = (Some(focus), Some(press(part)));
-        let access = Access::new(Role::Button, label);
         node.access = Some(match how.on {
             Some(on) => Access::new(Role::Switch, label).checked(Checked::from(on)),
-            None => access,
+            None => Access::new(Role::Button, label),
         });
-        let over = Rgba(self.theme.text.0).with_opacity(0.08);
-        let hover = self.scene.push(
-            &format!("{READ}/{part}/over"),
-            rect,
-            self.scroller,
-            Paint::Box { fill: Fill::Solid(over), radius: self.size * 0.5, border: None },
-        );
-        hover.when = When::Hovered(id(part));
+        let over = if how.main {
+            t.accent_hover
+        } else if how.danger {
+            t.danger_tint
+        } else {
+            t.hover
+        };
+        self.states(part, rect, t.button, over);
         let mut style = TextStyle::new(self.size, ink);
         style.align = if how.left { Align::Start } else { Align::Center };
         let inset = self.size * 0.6;
@@ -135,7 +238,8 @@ impl<'a> Draw<'a> {
         let (size, edge) = (self.size, self.size * 0.7);
         let start = rect.x + edge + if mark.is_some() { size * 0.8 } else { 0.0 };
         let wide = rect.right() - edge - start;
-        let (one, two) = (TextStyle::new(size, self.theme.text).lines(3), TextStyle::new(size * 0.85, self.theme.text_secondary).lines(2));
+        let (one, two) =
+            (self.theme.strong(size, self.theme.text).lines(3), TextStyle::new(size * 0.85, self.theme.text_secondary).lines(2));
         let first = self.measure(title, &one, wide).1;
         let second = if under.is_empty() { 0.0 } else { self.measure(under, &two, wide).1 + 2.0 };
         let high = first + second + edge * 1.4;
@@ -145,14 +249,7 @@ impl<'a> Draw<'a> {
         (node.focus, node.action) = (Some(focus), Some(press(part)));
         let said = if under.is_empty() { title.to_owned() } else { format!("{title}. {under}") };
         node.access = Some(Access::new(Role::Button, said));
-        let over = Fill::Solid(self.theme.text.with_opacity(0.08));
-        let hover = self.scene.push(
-            &format!("{READ}/{part}/over"),
-            whole,
-            self.scroller,
-            Paint::Box { fill: over, radius: size * 0.4, border: None },
-        );
-        hover.when = When::Hovered(id(part));
+        self.states(part, whole, self.theme.row, self.theme.hover);
         if let Some(colour) = mark {
             let bar = Rect::new(rect.x + edge, rect.y + edge * 0.7, 4.0, first + second);
             self.scene.push(
@@ -179,8 +276,7 @@ impl<'a> Draw<'a> {
     /// A field words are typed into. Return does its action.
     pub fn field(&mut self, part: &str, rect: Rect, label: &str, hint: &str, value: &str, enter: &str) {
         let focus = self.focus("");
-        let paint =
-            Paint::Box { fill: Fill::Solid(self.theme.background), radius: self.size * 0.4, border: Some((1.0, self.theme.border)) };
+        let paint = Paint::Box { fill: Fill::Solid(self.theme.card), radius: self.theme.field, border: Some((1.0, self.theme.field_line)) };
         let many = rect.h > self.size * 4.0;
         let node = self.scene.push(&Self::key(part), rect, self.scroller, paint);
         (node.focus, node.action) = (Some(focus), Some(press(enter)));
@@ -188,7 +284,7 @@ impl<'a> Draw<'a> {
         let edge = self.size * 0.6;
         let inner = Rect::new(rect.x + edge, rect.y + edge, rect.w - 2.0 * edge, rect.h - 2.0 * edge);
         let lines = if many { (inner.h / (self.size * 1.45)).floor().max(1.0) as usize } else { 1 };
-        let mut style = TextStyle::new(self.size, if value.is_empty() { self.theme.text_secondary } else { self.theme.text });
+        let mut style = TextStyle::new(self.size, if value.is_empty() { self.theme.hint } else { self.theme.text });
         // What is typed now is at the end, so the start goes when there is too much.
         let mut shown = value;
         style.max_lines = 1000;
@@ -246,42 +342,39 @@ impl<'a> Draw<'a> {
 }
 
 /// Something said for a moment, at the foot of the window.
-pub fn toast(scene: &mut Scene, text: &mut Text, theme: &Theme, size: f32, words: &str, bad: bool) {
+pub fn toast(scene: &mut Scene, text: &mut Text, theme: &Skin, size: f32, words: &str, bad: bool) {
     let style = TextStyle::new(size, theme.text).lines(5).centered();
     let room = (scene.size.0 - 48.0).clamp(80.0, 620.0);
     let took = text.measure(words, &style, room);
     let (w, h) = (took.width.min(room) + size * 2.4, took.height + size * 1.4);
     let rect = Rect::new((scene.size.0 - w) / 2.0, scene.size.1 - h - size * 4.5, w, h);
     let edge = if bad { theme.danger } else { theme.border };
-    let paint = Paint::Box { fill: Fill::Solid(theme.card), radius: size * 0.7, border: Some((1.5, edge)) };
+    let paint = Paint::Box { fill: Fill::Solid(theme.card), radius: theme.sheet, border: Some((1.0, edge)) };
     scene.push("toast", rect, None, paint).access = Some(Access::new(if bad { Role::Alert } else { Role::Status }, words));
     let inner = Rect::new(rect.x + size * 1.2, rect.y + size * 0.7, w - size * 2.4, took.height);
     scene.push("toast/words", inner, None, Paint::Text { text: words.into(), style });
 }
 
 /// Files are held over the window: where they go when they are let go.
-pub fn drop_here(scene: &mut Scene, text: &mut Text, theme: &Theme, size: f32, files: usize) {
+pub fn drop_here(scene: &mut Scene, text: &mut Text, theme: &Skin, size: f32, files: usize) {
     let (w, h) = scene.size;
-    let shade = Paint::Box { fill: Fill::Solid(theme.background.with_opacity(0.85)), radius: 0.0, border: None };
+    let shade = Paint::Box { fill: Fill::Solid(theme.scrim), radius: 0.0, border: None };
     scene.push("drop", Rect::new(0.0, 0.0, w, h), None, shade);
-    let ring = Paint::Box { fill: Fill::Solid(theme.accent.with_opacity(0.08)), radius: size, border: Some((3.0, theme.accent)) };
+    let ring = Paint::Box { fill: Fill::Solid(theme.card), radius: theme.dialog, border: Some((2.0, theme.accent)) };
     scene.push("drop/ring", Rect::new(16.0, 16.0, w - 32.0, h - 32.0), None, ring);
     let words = if files == 1 { "Let go to add it to your library" } else { "Let go to add them to your library" };
-    let style = TextStyle::new(size * 1.6, theme.text).bold().lines(3).centered();
+    let style = theme.title(size * 1.6).lines(3).centered();
     let high = text.measure(words, &style, w - 80.0).height;
     let node = scene.push("drop/words", Rect::new(40.0, (h - high) / 2.0, w - 80.0, high), None, Paint::Text { text: words.into(), style });
     node.access = Some(Access::new(Role::Status, words));
 }
 
 /// A screen with nothing but words on it: the app starts, or can't.
-pub fn message(size: (f32, f32), text: &mut Text, theme: &Theme, letters: f32, title: &str, words: &str) -> Scene {
-    let mut scene = Scene::new(title, size, theme);
+pub fn message(size: (f32, f32), text: &mut Text, theme: &Skin, letters: f32, title: &str, words: &str) -> Scene {
+    let mut scene = Scene::new(title, size, &theme.window);
     let wide = (size.0 - 48.0).clamp(80.0, 560.0);
     let x = (size.0 - wide) / 2.0;
-    let (one, two) = (
-        TextStyle::new(letters * 1.7, theme.text).bold().lines(3).centered(),
-        TextStyle::new(letters, theme.text_secondary).lines(20).centered(),
-    );
+    let (one, two) = (theme.title(letters * 1.7).lines(3).centered(), TextStyle::new(letters, theme.text_secondary).lines(20).centered());
     let (a, b) = (text.measure(title, &one, wide).height, text.measure(words, &two, wide).height);
     let y = ((size.1 - a - b - letters) / 2.0).max(24.0);
     scene.push("title", Rect::new(x, y, wide, a), None, Paint::Text { text: title.into(), style: one }).access =
@@ -291,4 +384,33 @@ pub fn message(size: (f32, f32), text: &mut Text, theme: &Theme, letters: f32, t
         node.access = Some(Access::new(Role::Status, words));
     }
     scene
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_theme_has_all_that_the_parts_are_drawn_with() {
+        for id in witty_screens::themes::built_in_ids() {
+            let skin = Skin::of(&screens::Theme::named(id).unwrap());
+            for (name, c) in [
+                ("card", skin.card),
+                ("text", skin.text),
+                ("accent", skin.accent),
+                ("on accent", skin.on_accent),
+                ("accent words", skin.accent_text),
+                ("chosen", skin.selected),
+                ("danger", skin.danger),
+                ("hover", skin.hover),
+                ("pressed", skin.pressed),
+                ("outline", skin.outline),
+                ("field", skin.field_line),
+                ("track", skin.track),
+                ("scrim", skin.scrim),
+            ] {
+                assert_ne!(c.0[3], 0, "{id} has no colour for {name}");
+            }
+        }
+    }
 }

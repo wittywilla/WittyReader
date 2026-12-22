@@ -7,18 +7,20 @@
 use crate::{
     artwork::Artwork,
     ink,
-    parts::{Draw, How, READ, id, press},
+    parts::{Draw, How, READ, Skin, id, press},
+    voice,
     work::{Done, Work, said},
 };
 use std::path::PathBuf;
 use witty_api::Problem;
-use witty_app::{Book, Hit, Look, Mark, Stroke, Tool, Turn};
+use witty_app::{Book, Hit, Look, Mark, Sentence, Stroke, Tool, Turn};
 use witty_page::{Measure, Space, still_scene};
 use witty_paint::Text;
-use witty_scene::{Access, Direction, Fill, NodeId, Paint, Range, Rect, Rgba, Role, Scene, TextStyle, Theme};
+use witty_scene::{Access, Direction, Fill, NodeId, Paint, Range, Rect, Rgba, Role, Scene, TextStyle};
 use witty_screens::PropsExt;
 use witty_shell::{Ask, Event, Key, NamedKey, Viewport};
 use wittyreader::{
+    dictionary::Found,
     library::{self, Library},
     notes,
     pages::COLOURS,
@@ -74,6 +76,7 @@ enum Panel {
     Find,
     Notes,
     Note(Draft),
+    Word,
 }
 
 /// A note that is being written.
@@ -109,12 +112,21 @@ pub struct Around<'a> {
     pub look: &'a Look,
     /// The theme, as pages know it.
     pub theme: &'a witty_screens::scene::Theme,
-    /// The theme, as the window knows it.
-    pub colours: &'a Theme,
+    /// The theme, as the app's own parts are drawn with it.
+    pub skin: &'a Skin,
     /// Who does what takes time.
     pub work: &'a Work,
     /// The pictures.
     pub art: &'a mut Artwork,
+}
+
+/// The book is read aloud.
+struct Aloud {
+    /// The number of the line that is said, or asked for.
+    n: u64,
+    /// The sentence that is said. None: it is being looked for.
+    now: Option<Sentence>,
+    paused: bool,
 }
 
 /// An open book.
@@ -153,6 +165,10 @@ pub struct Reading {
     shown_bar: Rect,
     /// The newest line there was when the book opened, or that can be taken back.
     newest: i64,
+    aloud: Option<Aloud>,
+    /// The word that is typed to be looked up, and what was found.
+    word: String,
+    meant: Option<(String, Result<Found, String>)>,
 }
 
 /// What a press on an open book asks of the window.
@@ -165,6 +181,14 @@ pub enum Asks {
     Say(String, bool),
     /// Words in books are this much larger or smaller.
     Size(f32),
+    /// This is said aloud, as the line with this number.
+    Speak(u64, Sentence),
+    /// The voice stops.
+    Hush,
+    /// What these words mean, in the book's language if it says one.
+    Mean(String, Option<String>),
+    /// The voice is this much faster or slower.
+    Speed(f32),
 }
 
 fn place(c: f64, of: usize, pictures: bool) -> String {
@@ -205,6 +229,9 @@ impl Reading {
             seek: None,
             shown_bar: Rect::default(),
             newest,
+            aloud: None,
+            word: String::new(),
+            meant: None,
         }
     }
 
@@ -272,7 +299,15 @@ impl Reading {
                 if let Some(to) = self.then.take() {
                     self.turn(to, work);
                 }
-                ask.announce(self.told());
+                // Who turns the page is read to from there, and hears no page number over the book.
+                match self.aloud.as_mut().map(|a| (a.paused, a.now.take())) {
+                    None => ask.announce(self.told()),
+                    Some((true, _)) => {}
+                    Some((false, _)) => {
+                        self.begin(work);
+                        return Asks::Hush;
+                    }
+                }
                 Asks::Nothing
             }
             Ok(false) => {
@@ -294,6 +329,175 @@ impl Reading {
             }
             Err(e) => Asks::Say(e, true),
         }
+    }
+
+    // Reading aloud.
+
+    /// Has a sentence looked for, marked and turned to. It arrives as [`Done::Sentence`].
+    fn seek_line<F>(&mut self, work: &Work, which: impl FnOnce(Book) -> F)
+    where
+        F: Future<Output = Result<Option<Sentence>, Problem>> + Send + 'static,
+    {
+        let n = voice::number();
+        self.aloud = Some(Aloud { n, now: None, paused: false });
+        let (book, looking) = (self.book.clone(), which(self.book.clone()));
+        work.start(async move {
+            let found = async {
+                let found = looking.await?;
+                book.unselect();
+                book.say(found.as_ref()).await?;
+                Ok(found)
+            };
+            Done::Sentence(n, found.await.map_err(|p: Problem| said(&p)))
+        });
+    }
+
+    /// Reads aloud from what is selected, or from the page that shows.
+    fn begin(&mut self, work: &Work) {
+        self.seek_line(work, |b| async move { b.sentence().await });
+    }
+
+    /// Goes to the sentence after the one that is said, or before it.
+    fn beside_line(&mut self, after: bool, work: &Work) {
+        match self.aloud.as_mut().and_then(|a| a.now.take()) {
+            Some(s) => self.seek_line(work, move |b| async move { b.beside(&s, after).await }),
+            None => self.begin(work),
+        }
+    }
+
+    /// Reads aloud no more.
+    fn end(&mut self, work: &Work) -> Asks {
+        if self.aloud.take().is_some() {
+            self.mark(work, |b| async move { b.say(None).await.map(|()| String::new()) });
+        }
+        Asks::Hush
+    }
+
+    /// The sentence that was looked for.
+    pub fn sentence(&mut self, n: u64, how: Result<Option<Sentence>, String>, library: &Library, work: &Work) -> Asks {
+        let Some(aloud) = self.aloud.as_mut().filter(|a| a.n == n) else { return Asks::Nothing };
+        match how {
+            Ok(Some(s)) => {
+                aloud.now = Some(s.clone());
+                library.reached(&self.file, &self.book);
+                if aloud.paused { Asks::Nothing } else { Asks::Speak(n, s) }
+            }
+            Ok(None) => {
+                self.end(work);
+                Asks::Say("There is nothing more to read aloud.".into(), false)
+            }
+            Err(e) => {
+                self.end(work);
+                Asks::Say(e, true)
+            }
+        }
+    }
+
+    /// The voice said a line, or can't.
+    pub fn spoken(&mut self, n: u64, how: Result<(), String>, work: &Work) -> Asks {
+        if self.aloud.as_ref().is_none_or(|a| a.n != n || a.paused) {
+            return Asks::Nothing;
+        }
+        match how {
+            Ok(()) => {
+                self.beside_line(true, work);
+                Asks::Nothing
+            }
+            Err(e) => {
+                self.end(work);
+                Asks::Say(e, true)
+            }
+        }
+    }
+
+    /// Says the same sentence again, as after its speed changed.
+    pub fn again(&mut self) -> Asks {
+        let Some(aloud) = self.aloud.as_mut().filter(|a| !a.paused) else { return Asks::Nothing };
+        let Some(s) = aloud.now.clone() else { return Asks::Nothing };
+        aloud.n = voice::number();
+        Asks::Speak(aloud.n, s)
+    }
+
+    /// The buttons while the book is read aloud.
+    fn heard(&mut self, d: &mut Draw<'_>, r: Rect) {
+        let Some(aloud) = &self.aloud else { return };
+        let main = How { main: true, ..How::default() };
+        let all = [
+            ("back", "Sentence before", How::default()),
+            ("pause", if aloud.paused { "Go on" } else { "Pause" }, main),
+            ("next", "Next sentence", How::default()),
+            ("slower", "Slower", How::default()),
+            ("faster", "Faster", How::default()),
+            ("stop", "Stop", How::default()),
+        ];
+        let all = all.into_iter().map(|(part, label, how)| (format!("aloud/{part}"), label.to_owned(), how, None)).collect();
+        self.strip(d, r, "aloud", all);
+    }
+
+    // The dictionary.
+
+    /// Has a word looked up. It arrives as [`Done::Meant`].
+    fn define(&mut self) -> Asks {
+        let words = self.word.trim().to_owned();
+        self.meant = None;
+        if words.is_empty() { Asks::Nothing } else { Asks::Mean(words, self.book.language()) }
+    }
+
+    /// What a word means. What was asked before it is let go.
+    pub fn meant(&mut self, words: String, how: Result<Found, String>) {
+        if self.panel == Panel::Word && words == self.word.trim() {
+            self.meant = Some((words, how));
+        }
+    }
+
+    /// The meanings, under the field of the panel.
+    fn meanings(&self, d: &mut Draw<'_>, r: Rect, before: Option<&Scene>) {
+        let (size, edge) = (d.size, d.size);
+        let plain = |d: &Draw<'_>| TextStyle::new(size, d.theme.text_secondary).lines(8);
+        let found = match &self.meant {
+            Some((_, Ok(found))) => found,
+            other => {
+                let words = match other {
+                    Some((_, Err(why))) => why.as_str(),
+                    _ if self.word.trim().is_empty() => "Mark a word in the book, or type one here.",
+                    _ => "Press Look up.",
+                };
+                let style = plain(d);
+                d.words("word/none", Rect::new(r.x + edge, r.y, r.w - edge * 2.0, 0.0), words, style, Role::Status);
+                return;
+            }
+        };
+        d.scrolls("panel/list", r, before);
+        let line = |y: f32, into: f32| Rect::new(edge + into, y, r.w - edge * 2.0 - into, 0.0);
+        let mut y = 0.0;
+        for (n, w) in found.words.iter().enumerate() {
+            let style = d.theme.title(size * 1.25).lines(3);
+            y += d.words(&format!("word/{n}"), line(y, 0.0), &w.word, style, Role::Heading) + size * 0.4;
+            let mut class = "";
+            for (m, meaning) in w.meanings.iter().take(ROWS).enumerate() {
+                let part = format!("word/{n}/{m}");
+                if meaning.class != class {
+                    class = &meaning.class;
+                    let style = d.theme.strong(size * 0.9, d.theme.accent_text);
+                    y += d.words(&format!("{part}/class"), line(y, 0.0), class, style, Role::Text) + size * 0.2;
+                }
+                let style = TextStyle::new(size, d.theme.text).lines(30);
+                y += d.words(&part, line(y, size), &meaning.text, style, Role::Text) + size * 0.2;
+                for (e, example) in meaning.examples.iter().enumerate() {
+                    let style = plain(d);
+                    y += d.words(&format!("{part}/example/{e}"), line(y, size), &format!("“{example}”"), style, Role::Text) + size * 0.2;
+                }
+                if !meaning.same.is_empty() {
+                    let (words, style) = (format!("Also: {}", meaning.same.join(", ")), plain(d));
+                    y += d.words(&format!("{part}/same"), line(y, size), &words, style, Role::Text) + size * 0.2;
+                }
+                y += size * 0.5;
+            }
+            y += size * 0.6;
+        }
+        let style = TextStyle::new(size * 0.85, d.theme.text_secondary).lines(4);
+        y += d.words("word/from", line(y, 0.0), &format!("From {}", found.from), style, Role::Text);
+        d.ends(y + edge);
     }
 
     /// Where the person is, in words.
@@ -415,7 +619,7 @@ impl Reading {
         self.hold();
         self.handle(a, text);
 
-        let mut scene = Scene::new(self.book.title(), v.size, a.colours);
+        let mut scene = Scene::new(self.book.title(), v.size, &a.skin.window);
         let zoomed = Look { width: self.area.w * self.zoom, height: self.area.h * self.zoom, ..a.look.clone() };
         let space = Space { size: (zoomed.width, zoomed.height), text_scale: zoomed.text_scale, ..Space::default() };
         let mut stops = Vec::new();
@@ -443,7 +647,7 @@ impl Reading {
         }
         self.lines(&mut scene, a, text);
 
-        let mut d = Draw::new(&mut scene, text, a.colours, size);
+        let mut d = Draw::new(&mut scene, text, a.skin, size);
         // The page itself is held: a tap turns it, and a line is drawn or words are chosen on it.
         let focus = d.focus("");
         let node = d.scene.push(&format!("{READ}/page"), self.area, None, Paint::None);
@@ -468,6 +672,8 @@ impl Reading {
             self.tools(&mut d, framed);
         } else if self.book.selected().is_some() && !matches!(self.panel, Panel::Note(_)) {
             self.chosen(&mut d, framed);
+        } else if self.aloud.is_some() {
+            self.heard(&mut d, framed);
         }
         if self.panel != Panel::None {
             let wide = (size * 27.0).min(whole.w);
@@ -529,6 +735,9 @@ impl Reading {
             all.push(("contents", "Contents", open(&Panel::Contents)));
         }
         all.push(("find-open", "Search", open(&Panel::Find)));
+        if self.book.reads_aloud() {
+            all.push(("aloud", "Read aloud", Some(self.aloud.is_some())));
+        }
         if self.book.keeps_marks() {
             all.push(("notes", "Notes", open(&Panel::Notes)));
             all.push(("bookmark", "Bookmark", Some(self.book.bookmark().is_some())));
@@ -552,7 +761,7 @@ impl Reading {
         let mut x = r.right() - wides[..fits].iter().map(|w| w + gap).sum::<f32>();
         let title = Rect::new(r.x + back + gap * 3.0, r.y, x - r.x - back - gap * 6.0, r.h);
         if title.w > size * 6.0 {
-            let style = TextStyle::new(size, d.theme.text).bold().centered();
+            let style = d.theme.strong(size, d.theme.text).centered();
             let words = d.measure(self.book.title(), &style, title.w).1;
             d.words(
                 "title",
@@ -587,7 +796,7 @@ impl Reading {
         let far = if self.book.right_to_left() { 1.0 - far } else { far };
         let line = |x: f32, w: f32| Rect::new(x, bar.y + bar.h / 2.0 - 2.0, w, 4.0);
         let paint = |c| Paint::Box { fill: Fill::Solid(c), radius: 2.0, border: None };
-        d.scene.push(&format!("{READ}/seek/way"), line(bar.x, bar.w), None, paint(d.theme.border));
+        d.scene.push(&format!("{READ}/seek/way"), line(bar.x, bar.w), None, paint(d.theme.track));
         let read = if self.book.right_to_left() { line(bar.x + bar.w * far, bar.w * (1.0 - far)) } else { line(bar.x, bar.w * far) };
         d.scene.push(&format!("{READ}/seek/read"), read, None, paint(d.theme.accent));
         let knob = Rect::new(bar.x + bar.w * far - size * 0.5, bar.y + (bar.h - size) / 2.0, size, size);
@@ -639,6 +848,10 @@ impl Reading {
             );
             all.push(("note-new".into(), "Add a note".into(), How::default(), None));
         }
+        if self.book.reads_aloud() {
+            all.push(("define".into(), "Look up".into(), How::default(), None));
+            all.push(("aloud/from".into(), "Read aloud from here".into(), How::default(), None));
+        }
         for (part, label) in [("copy", "Copy"), ("cite", "Copy with its source"), ("unselect", "Cancel")] {
             all.push((part.into(), label.into(), How::default(), None));
         }
@@ -663,7 +876,7 @@ impl Reading {
         let wide = rows.iter().map(wide_of).fold(0.0, f32::max) + gap * 2.0;
         let tall = rows.len() as f32 * (high + gap) + gap;
         let ground = Rect::new(r.x + (r.w - wide) / 2.0, r.bottom() - tall - size * 0.6, wide, tall);
-        d.surface(name, ground, size * 0.7);
+        d.surface(name, ground, d.theme.sheet);
         let mut y = ground.y + gap;
         for row in rows {
             let mut x = r.x + (r.w - wide_of(&row)) / 2.0;
@@ -692,6 +905,7 @@ impl Reading {
             Panel::Find => "Search in this book",
             Panel::Notes => "Notes in this book",
             Panel::Note(_) => "Note",
+            Panel::Word => "Dictionary",
             Panel::None => return,
         };
         let close = d.wide("Close");
@@ -700,7 +914,7 @@ impl Reading {
             "panel/title",
             Rect::new(r.x + edge, y + size * 0.4, r.w - close - edge * 3.0, size * 2.0),
             title,
-            TextStyle::new(size * 1.15, d.theme.text).bold(),
+            d.theme.title(size * 1.15),
             Role::Heading,
         );
         d.button("panel-close", "", Rect::new(r.right() - close - edge, y, close, size * 2.2), "Close", How::default());
@@ -749,6 +963,15 @@ impl Reading {
                         d.ends(at + edge);
                     }
                 }
+            }
+            Panel::Word => {
+                let field = Rect::new(r.x + edge, y, r.w - edge * 2.0, size * 2.5);
+                d.field("word", field, "Word to look up", "Word to look up", &self.word, "define-now");
+                y += size * 3.2;
+                let go = d.wide("Look up");
+                d.button("define-now", "", Rect::new(r.x + edge, y, go, size * 2.3), "Look up", How { main: true, ..How::default() });
+                y += size * 3.0;
+                self.meanings(d, list(y), before);
             }
             Panel::Notes => {
                 let marks = self.book.marks();
@@ -980,6 +1203,9 @@ impl Reading {
                     'd' => "bookmark",
                     'g' | 't' => "contents",
                     'z' => "undo",
+                    'e' if self.book.reads_aloud() => "define",
+                    'l' if self.book.reads_aloud() => "aloud",
+                    'p' if self.aloud.is_some() => "aloud/pause",
                     'c' if self.book.selected().is_some() => "copy",
                     '+' | '=' => "larger",
                     '-' => "smaller",
@@ -997,6 +1223,7 @@ impl Reading {
     fn typed(&mut self, field: NodeId) -> Option<(&mut String, usize)> {
         match &mut self.panel {
             Panel::Find if field == id("find") => Some((&mut self.find, 200)),
+            Panel::Word if field == id("word") => Some((&mut self.word, 100)),
             Panel::Note(note) if field == id("note") => Some((&mut note.words, LONGEST)),
             _ => None,
         }
@@ -1071,6 +1298,18 @@ impl Reading {
                     b.toggle_bookmark().await.map(|on| if on { "Bookmarked." } else { "The bookmark is gone." }.into())
                 });
             }
+            "aloud" => return self.listen(which, work),
+            "define" => {
+                (self.panel, self.bars) = (Panel::Word, true);
+                if let Some(words) = self.book.selected() {
+                    self.word = words.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect();
+                    self.book.unselect();
+                    return self.define();
+                }
+                ask.focus(id("word"));
+            }
+            "define-now" if self.word.trim().is_empty() => ask.focus(id("word")),
+            "define-now" => return self.define(),
             "draw" if self.hand.is_some() => self.hand = None,
             "draw" => {
                 self.book.unselect();
@@ -1121,6 +1360,34 @@ impl Reading {
             _ => {}
         }
         Asks::Nothing
+    }
+
+    /// What the buttons of the voice do.
+    fn listen(&mut self, what: &str, work: &Work) -> Asks {
+        match what {
+            "from" => self.begin(work),
+            "" | "stop" if self.aloud.is_some() => return self.end(work),
+            "" if self.book.reads_aloud() => self.begin(work),
+            "pause" => match self.aloud.as_mut() {
+                Some(a) if a.paused => {
+                    a.paused = false;
+                    // A page that was turned meanwhile is read from its start.
+                    if a.now.is_some() {
+                        return self.again();
+                    }
+                    self.begin(work);
+                }
+                Some(a) => a.paused = true,
+                None => {}
+            },
+            "back" => self.beside_line(false, work),
+            "next" => self.beside_line(true, work),
+            "slower" => return Asks::Speed(-0.1),
+            "faster" => return Asks::Speed(0.1),
+            _ => {}
+        }
+        // Whatever is said now stops until the next sentence is there.
+        Asks::Hush
     }
 
     fn note(&mut self, what: &str, work: &Work, ask: &mut Ask) -> Asks {

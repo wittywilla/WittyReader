@@ -16,4 +16,16 @@
 
 **Notes** lists everything in this book: press one to go to it.
 
-Not there yet: highlighting words in PDFs, drawing on comics, reading aloud and a dictionary.
+## Reading aloud
+
+**Read aloud** or Ctrl+L reads a book to you from the page you see, in the voice of your own system. Choose words first to begin there. The sentence that is said is marked, and the page turns by itself. Below the page you can pause, go a sentence back or on, and change the speed. The voice for each language is in **Settings → Reading aloud**. On Linux it needs the system's speech service, Speech Dispatcher.
+
+## Looking up a word
+
+Mark a word and press **Look up**, or Ctrl+E to type one. The app looks on your device only, also for the base form of the word. It doesn't come with a dictionary yet, and says so for the book's language.
+
+## Letters and margins
+
+**Settings → How it looks** has the size of the words, the letters, the margins and the space between lines. They are for every book, whichever reader shows it.
+
+Not there yet: highlighting words and reading aloud in PDFs, and drawing on comics.

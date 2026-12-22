@@ -5,9 +5,11 @@
 //! themselves, as one list. Nothing is copied or moved, and nothing leaves the device.
 
 use crate::{
+    dictionary::Dictionaries,
     kept::Kept,
     notes::{self, Backup, Note, Of},
     reader::{Opened, Reader},
+    server::{Far, Link},
     themes::{self, Named},
 };
 use jiff::Timestamp;
@@ -87,6 +89,21 @@ pub struct Shelf {
     pub endings: Vec<String>,
     /// What the app and its modules are made with.
     pub credits: Arc<Vec<Credit>>,
+    /// The person's server.
+    pub far: Far,
+    /// The voices of this device, once they were asked for.
+    pub voices: Vec<Voice>,
+}
+
+/// A voice of the system.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Voice {
+    /// The system's name for it.
+    pub id: String,
+    /// What it is called.
+    pub name: String,
+    /// The language it speaks, as BCP 47 names it.
+    pub language: String,
 }
 
 impl Shelf {
@@ -121,6 +138,8 @@ struct Inside {
     kept: Mutex<Kept>,
     notes: Mutex<Arc<Vec<Note>>>,
     credits: Arc<Vec<Credit>>,
+    link: Link,
+    dictionaries: Dictionaries,
 }
 
 /// The library. Clones are the same one.
@@ -159,6 +178,58 @@ pub fn picture(address: &str) -> Option<(usize, &str)> {
     let rest = address.strip_prefix("/m")?;
     let at = rest.find('/')?;
     Some((rest[..at].parse().ok()?, &rest[at..]))
+}
+
+/// The language a tag such as `en-GB` is of, without its place.
+pub fn language(tag: &str) -> String {
+    tag.split(['-', '_']).next().unwrap_or_default().to_lowercase()
+}
+
+/// What a language is called, in English like the app. One that isn't here goes by its tag.
+pub fn language_name(language: &str) -> &str {
+    const NAMES: [(&str, &str); 40] = [
+        ("ar", "Arabic"),
+        ("bg", "Bulgarian"),
+        ("ca", "Catalan"),
+        ("cs", "Czech"),
+        ("da", "Danish"),
+        ("de", "German"),
+        ("el", "Greek"),
+        ("en", "English"),
+        ("es", "Spanish"),
+        ("et", "Estonian"),
+        ("eu", "Basque"),
+        ("fa", "Persian"),
+        ("fi", "Finnish"),
+        ("fr", "French"),
+        ("ga", "Irish"),
+        ("gl", "Galician"),
+        ("he", "Hebrew"),
+        ("hi", "Hindi"),
+        ("hr", "Croatian"),
+        ("hu", "Hungarian"),
+        ("id", "Indonesian"),
+        ("is", "Icelandic"),
+        ("it", "Italian"),
+        ("ja", "Japanese"),
+        ("ko", "Korean"),
+        ("la", "Latin"),
+        ("lt", "Lithuanian"),
+        ("lv", "Latvian"),
+        ("nb", "Norwegian"),
+        ("nl", "Dutch"),
+        ("pl", "Polish"),
+        ("pt", "Portuguese"),
+        ("ro", "Romanian"),
+        ("ru", "Russian"),
+        ("sk", "Slovak"),
+        ("sv", "Swedish"),
+        ("th", "Thai"),
+        ("tr", "Turkish"),
+        ("uk", "Ukrainian"),
+        ("zh", "Chinese"),
+    ];
+    NAMES.iter().find(|(id, _)| *id == language).map_or(language, |(_, name)| name)
 }
 
 fn format(file: &Path) -> &'static str {
@@ -214,13 +285,38 @@ impl Library {
         let (kept, wrong) = Kept::read(data);
         let (reader, mut notes) = Reader::start(modules, data)?;
         notes.extend(wrong);
-        let credits = Arc::new(credits(modules));
-        Ok((Self(Arc::new(Inside { reader, kept: Mutex::new(kept), notes: Mutex::default(), credits })), notes))
+        // Those that come with the app, and those the person put in its folder.
+        let come = modules.parent().map(|p| p.join("dictionaries"));
+        let dictionaries = Dictionaries::of(&come.into_iter().chain([data.join("dictionaries")]).collect::<Vec<_>>());
+        let mut credits = credits(modules);
+        credits.extend(dictionaries.credits());
+        credits.sort_by_cached_key(|e| (e.name.to_lowercase(), e.version.clone()));
+        let credits = Arc::new(credits);
+        Ok((
+            Self(Arc::new(Inside {
+                reader,
+                kept: Mutex::new(kept),
+                notes: Mutex::default(),
+                credits,
+                link: Link::default(),
+                dictionaries,
+            })),
+            notes,
+        ))
     }
 
     /// The modules.
     pub fn reader(&self) -> &Reader {
         &self.0.reader
+    }
+
+    /// The dictionaries of this device.
+    pub fn dictionaries(&self) -> &Dictionaries {
+        &self.0.dictionaries
+    }
+
+    pub(crate) fn link(&self) -> &Link {
+        &self.0.link
     }
 
     fn locked(&self) -> MutexGuard<'_, Kept> {
@@ -318,6 +414,8 @@ impl Library {
             modules: self.0.reader.modules().iter().map(|m| m.name().to_owned()).collect(),
             endings: self.0.reader.endings(),
             credits: self.0.credits.clone(),
+            far: self.far(),
+            voices: Vec::new(),
             kept,
         }
     }
@@ -397,8 +495,11 @@ impl Library {
     }
 
     /// Takes a book out of the library. Its file stays, and so do the notes on it: it has them again when it is
-    /// added again.
+    /// added again. Only a copy of the server's is deleted.
     pub fn remove(&self, file: &Path, alone: bool) -> Result<(), String> {
+        if let Some(copy) = self.copy_at(file) {
+            return self.drop_copy(&copy.id);
+        }
         self.change(|k| {
             k.files.retain(|f| f.path != file);
             if !alone {
@@ -410,7 +511,14 @@ impl Library {
     /// Opens a file to read it, where the person stopped.
     pub async fn open(&self, file: &Path, look: &Look) -> Result<Opened, Problem> {
         let file = whole(file);
+        if !self.may_read(&file).await {
+            let why = "This copy ran out, and the server has to say that you may still read it. Connect to it, and open the book again.";
+            return Err(Problem::new(403, "WM4003", "The server has to be asked first", why));
+        }
         let opened = self.0.reader.open(&file, look).await?;
+        if let Some(copy) = self.copy_at(&file).filter(|c| c.moved) {
+            opened.book.go(copy.at as f64 / 1000.0).await?;
+        }
         let entry = self.0.reader.modules()[opened.module].entry(&opened.item).await.ok();
         let kept = self.change(|k| {
             k.hidden.retain(|p| *p != file);
@@ -420,6 +528,7 @@ impl Library {
             if let Some(e) = entry {
                 f.author = e.author;
             }
+            k.copies.iter_mut().filter(|c| c.file == file).for_each(|c| c.moved = false);
         });
         // The book is open all the same: it only isn't among those that were read last.
         if let Err(e) = kept {
@@ -435,9 +544,12 @@ impl Library {
         // The last page counts as the end, though its last word isn't behind the person.
         let last = at as usize + 1 >= of && sheet + 1 >= sheets;
         let reached = if last { 1.0 } else { (at / of.max(1) as f64).clamp(0.0, 1.0) };
-        let mut kept = self.locked();
-        let f = kept.at(&whole(file));
+        let (mut kept, file) = (self.locked(), whole(file));
+        let f = kept.at(&file);
         (f.reached, f.opened) = (reached, Some(Timestamp::now()));
+        if let Some(c) = kept.copies.iter_mut().find(|c| c.file == file) {
+            (c.at, c.done) = ((at * 1000.0).round().max(0.0) as u64, last);
+        }
     }
 
     /// Reads the notes of the books that were opened, or of one, and gives them in the order of the books.
