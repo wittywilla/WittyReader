@@ -6,7 +6,6 @@
 - [Reading](Reading)
 - [Notes and backups](Notes-and-backups)
 - [Privacy and security](Privacy-and-security)
-- [Hosting and building](Hosting-and-building)
 - [Troubleshooting](Troubleshooting)
 
 The readers

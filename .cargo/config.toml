@@ -1,0 +1,7 @@
+# The C runtime goes inside the program on Windows, so it runs on a PC without the Visual C++ Redistributable. CI checks
+# the program imports none of its DLLs.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

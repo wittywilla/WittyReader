@@ -5,7 +5,7 @@ WittyPlay, the website and every module. Read it before you make a branch, a rel
 
 ## Where WittyReader stands
 
-- WittyReader's newest release is **0.2.0**. It stays on **0.2.x** for now: alpha versions look like 0.2.1-alpha, 0.2.2-alpha.
+- WittyReader goes from 0.2.0 to **0.10.0-alpha**, the version of the whole family's rewrite in Rust.
 - Every project is in **alpha**. None is ready to be recommended as a beta yet; getting there is the goal.
 - The plan below starts after WittyMediaServer's next release, 0.9.5-alpha. Until then, nothing here changes.
 
@@ -17,7 +17,7 @@ Every repository has the same five long-lived branches. Work moves one way: **te
 |---|---|---|---|
 | `testing` | Where new features land first | Feature pull requests, squash-merged (one commit each) | not released |
 | `nightly` | Nightly builds come from here | A promotion pull request from `testing`, and nothing else | not released; builds are rolling and never get a `v*` tag |
-| `alpha` | Features that proved stable on nightly. **The default branch.** Releases are tagged here | A promotion pull request from `nightly`, and nothing else | 0.2.1-alpha, 0.2.2-alpha |
+| `alpha` | Features that proved stable on nightly. **The default branch.** Releases are tagged here | A promotion pull request from `nightly`, and nothing else | 0.10.0-alpha, 0.10.1-alpha |
 | `beta` | Reserved, blank (a README only) | nothing yet | none yet |
 | `stable` | Reserved, blank (a README only) | nothing yet | none yet |
 

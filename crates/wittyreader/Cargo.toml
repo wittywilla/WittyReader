@@ -1,0 +1,29 @@
+[package]
+name = "wittyreader"
+description = "A reading app for EPUB books, PDFs and comics that keeps everything on your own device."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff = "1.1"
+log = "0.4"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+witty-api.workspace = true
+witty-app.workspace = true
+witty-credits.workspace = true
+witty-screens.workspace = true
+
+[dev-dependencies]
+miniz_oxide = "0.9"
+crc32fast = "1"
+witty-screens-text.workspace = true
+
+[lints]
+workspace = true

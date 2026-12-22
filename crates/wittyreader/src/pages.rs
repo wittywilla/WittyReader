@@ -1,0 +1,802 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 WittyWilla and contributors
+
+//! The app's own pages: the library, series and authors, a book, every note, the folders and the settings. They
+//! are SDUI pages, laid out by the renderer every Witty app shares, so they look the same on every system and
+//! wear every Look and theme.
+
+use crate::{
+    library::{Shelf, Shown},
+    notes::{self, Note},
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, path::Path, sync::OnceLock};
+use witty_screens::{
+    Action, Control, Document, Each, EnumOption, Facet, Item, ItemAction, Menu, ModuleSet, ModuleUi, NavItem, Navigation, Page, Props,
+    PropsExt, RenderContext, Resolver, Section, SectionItems, SourceError, SourceRequest, SourceResult, Viewport,
+    catalogue::{self, CommandSpec, SourceSpec},
+    profile_for, render, render_navigation, render_section, shell_for,
+};
+
+/// What the app's own sources and commands start with.
+pub const APP: &str = "wittyreader";
+/// The library.
+pub const LIBRARY: &str = "/page/wittyreader-library";
+/// The first start.
+pub const WELCOME: &str = "/page/wittyreader-welcome";
+/// The settings.
+pub const SETTINGS: &str = "/page/wittyreader-settings";
+/// Every note.
+pub const NOTES: &str = "/page/wittyreader-notes";
+
+const SOURCES: [&str; 10] = ["reading", "books", "groups", "notes", "about-book", "folders", "settings", "look", "facts", "credits"];
+const COMMANDS: [&str; 14] = [
+    "addFiles",
+    "addFolder",
+    "removeFolder",
+    "rescan",
+    "remove",
+    "reveal",
+    "exportNotes",
+    "exportBook",
+    "backup",
+    "importNotes",
+    "importTheme",
+    "set",
+    "start",
+    "openNote",
+];
+
+/// Who a page is drawn for: the window, and what the person asked of their system.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Seen {
+    /// The window's size.
+    pub size: (f32, f32),
+    /// The form of the device: `desktop`, `tablet` or `phone`, as the window's size makes it.
+    pub form: String,
+    /// The language.
+    pub locale: String,
+    /// Nothing moves that doesn't have to.
+    pub reduce_motion: bool,
+}
+
+fn unescape(s: &str) -> String {
+    percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned()
+}
+
+/// Takes an address apart: its path, and what is in its query.
+pub fn split(route: &str) -> (&str, BTreeMap<String, String>) {
+    let (path, query) = route.split_once('?').unwrap_or((route, ""));
+    let pairs = query.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, "")));
+    (path, pairs.map(|(k, v)| (unescape(k), unescape(v))).collect())
+}
+
+/// An address with these values in its query.
+pub fn address(path: &str, query: &[(&str, &str)]) -> String {
+    let pairs: Vec<String> =
+        query.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| format!("{k}={}", witty_api::rt::escape(v))).collect();
+    if pairs.is_empty() { path.into() } else { format!("{path}?{}", pairs.join("&")) }
+}
+
+/// A book's own page.
+pub fn book(key: &str) -> String {
+    address("/page/wittyreader-book", &[("key", key)])
+}
+
+/// A book, open.
+pub fn read(key: &str) -> String {
+    format!("/read/{key}")
+}
+
+fn props(v: Value) -> Props {
+    match v {
+        Value::Object(m) => m,
+        _ => Props::new(),
+    }
+}
+
+fn section(id: &str, component: &str, p: Value) -> Section {
+    Section { id: id.into(), component: component.into(), props: props(p), ..Section::default() }
+}
+
+fn filled(id: &str, component: &str, p: Value, source: &str) -> Section {
+    Section { source: props(json!({"type": format!("{APP}.{source}")})), ..section(id, component, p) }
+}
+
+fn row(id: &str, parts: Vec<Section>) -> Section {
+    Section { children: parts, ..section(id, "Stack", json!({"direction": "row", "gap": "m", "wrap": true})) }
+}
+
+fn button(id: &str, label: &str, icon: &str, op: &str, main: bool) -> Section {
+    let variant = if main { "primary" } else { "secondary" };
+    section(id, "Button", json!({"label": label, "icon": icon, "op": format!("{APP}:{op}"), "variant": variant}))
+}
+
+fn text(id: &str, words: &str) -> Section {
+    section(id, "Text", json!({"text": words, "format": "plain"}))
+}
+
+fn command(op: &str) -> Action {
+    Action::command(format!("{APP}:{op}"), "")
+}
+
+fn asked(mut action: Action, question: String) -> Action {
+    action.confirm = question;
+    action
+}
+
+fn line(id: &str, icon: &str, title: &str, subtitle: &str, action: Option<Action>) -> Item {
+    Item {
+        id: id.into(),
+        kind: "view".into(),
+        icon: icon.into(),
+        title: title.into(),
+        subtitle: subtitle.into(),
+        action,
+        ..Item::default()
+    }
+}
+
+/// A row with a control that is kept as soon as it changes.
+fn set(name: &str, title: &str, subtitle: &str, control: Control) -> Item {
+    let control = Control { name: name.into(), save: Some(command("set")), ..control };
+    Item { control: Some(control), ..line(name, "", title, subtitle, None) }
+}
+
+fn option(value: &str, label: &str) -> EnumOption {
+    EnumOption { value: value.into(), label: label.into(), ..EnumOption::default() }
+}
+
+fn percent(b: &Shown) -> String {
+    if b.done || b.reached >= 1.0 {
+        "Finished".into()
+    } else if b.reached > 0.0 {
+        format!("{} % read", ((b.reached * 100.0).round() as i64).clamp(1, 99))
+    } else {
+        "Not started".into()
+    }
+}
+
+fn format_name(format: &str) -> &'static str {
+    match format {
+        "pdf" => "PDF",
+        "comic" => "Comic",
+        _ => "Book",
+    }
+}
+
+fn card(b: &Shown, action: Action) -> Item {
+    let mut item = Item {
+        id: b.key.clone(),
+        kind: "book".into(),
+        title: b.title.clone(),
+        subtitle: if b.author.is_empty() { format_name(b.format).into() } else { b.author.clone() },
+        year: b.year,
+        progress: if b.reached >= 1.0 { 0.0 } else { b.reached },
+        watched: b.done || b.reached >= 1.0,
+        icon: if b.format == "comic" { "comic" } else { "book" }.into(),
+        dim: b.missing,
+        action: Some(action),
+        ..Item::default()
+    };
+    if b.missing {
+        item.trailing = "Not found".into();
+    }
+    if !b.picture.is_empty() {
+        item.images.insert("poster".into(), b.picture.clone());
+    }
+    item
+}
+
+fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>) -> Option<Page> {
+    let given = |k: &str| params.get(k).map_or("", String::as_str);
+    let empty = shelf.books.is_empty() && shelf.folders.is_empty();
+    let add = || {
+        row(
+            "add",
+            vec![button("files", "Add files", "plus", "addFiles", empty), button("folder", "Add a folder", "folder", "addFolder", false)],
+        )
+    };
+    let (title, icon, sections) = match id.strip_prefix("wittyreader-")? {
+        "library" if empty => {
+            let words = "Add books, PDFs and comics, or a folder of them. They stay where they are on this device, and nothing is ever sent anywhere. You can also drop files on this window.";
+            ("Library".into(), "book", vec![text("lead", words), add()])
+        }
+        "library" => {
+            let group = [("series", given("series")), ("author", given("author"))].into_iter().find(|(_, v)| !v.is_empty());
+            let mut s = Vec::new();
+            if group.is_none() && given("search").is_empty() {
+                s.push(filled("reading", "Shelf", json!({"title": "Continue reading", "cardStyle": "book"}), "reading"));
+                s.push(add());
+            }
+            s.push(section("search", "SearchBox", json!({"placeholder": "Title, author or series", "target": "books", "minLength": 1})));
+            let orders = json!([
+                {"value": "read", "label": "Recently read", "descFirst": true},
+                {"value": "new", "label": "Recently added", "descFirst": true},
+                {"value": "name", "label": "Title"},
+                {"value": "writer", "label": "Author"},
+                {"value": "place", "label": "Place in its series"},
+            ]);
+            s.push(section(
+                "filter",
+                "FilterBar",
+                json!({"target": "books", "fields": ["format", "state"], "sorts": [], "ownSorts": orders, "showCount": false}),
+            ));
+            s.push(filled("books", "Grid", json!({"cardStyle": "book", "emptyText": "No book here is like that."}), "books"));
+            (group.map_or("Library", |(_, name)| name).to_owned(), "book", s)
+        }
+        "shelf" => {
+            let tab = |id: &str, label: &str, none: &str| {
+                let list = Section {
+                    source: props(json!({"type": format!("{APP}.groups"), "by": id})),
+                    ..section(&format!("{id}-list"), "List", json!({"emptyText": none}))
+                };
+                Section { children: vec![list], ..section(id, "Tab", json!({"label": label})) }
+            };
+            let tabs = vec![
+                tab("series", "Series", "None of your books says which series it is in."),
+                tab("author", "Authors", "None of your books says who wrote it."),
+            ];
+            (
+                "Series and authors".into(),
+                "collection",
+                vec![Section { children: tabs, ..section("by", "Tabs", json!({"default": "series"})) }],
+            )
+        }
+        "notes" => {
+            let tools = vec![
+                button("export", "Export as Markdown", "share", "exportNotes", false),
+                button("backup", "Save a backup", "share", "backup", false),
+                button("import", "Bring in notes", "plus", "importNotes", false),
+            ];
+            let s = vec![
+                row("tools", tools),
+                section(
+                    "search",
+                    "SearchBox",
+                    json!({"placeholder": "Words of a quote, a note or a title", "target": "notes", "minLength": 1}),
+                ),
+                section(
+                    "filter",
+                    "FilterBar",
+                    json!({"target": "notes", "fields": ["what", "colour", "written", "of"], "sorts": [], "showCount": false}),
+                ),
+                filled(
+                    "notes",
+                    "List",
+                    json!({"emptyText": "Nothing is written here yet. Highlights, notes, bookmarks and drawings you make in a book are listed on this page."}),
+                    "notes",
+                ),
+            ];
+            ("Notes".into(), "list", s)
+        }
+        "book" => {
+            let b = shelf.book(given("key"))?;
+            let mut s = vec![section("header", "DetailHeader", json!({"actions": [], "facts": ["year"]}))];
+            if b.missing {
+                let words = format!("{} isn't there now. Plug in its drive or put the file back, and it opens again.", b.file.display());
+                s.push(section("missing", "Notice", json!({"tone": "warning", "title": "The file can't be found", "text": words})));
+            }
+            s.push(filled("facts", "List", json!({"title": "About this file"}), "about-book"));
+            s.push(filled("notes", "List", json!({"title": "Your notes", "emptyText": "Nothing is written in this one yet."}), "notes"));
+            (b.title.clone(), "book", s)
+        }
+        "folders" => {
+            let s = vec![
+                text("lead", "The app looks through these folders, and sees new files on its own. It never moves, changes or deletes one."),
+                row(
+                    "tools",
+                    vec![
+                        button("add", "Add a folder", "plus", "addFolder", true),
+                        button("again", "Look again", "history", "rescan", false),
+                    ],
+                ),
+                filled("folders", "List", json!({"emptyText": "There is no folder yet."}), "folders"),
+            ];
+            ("Folders".into(), "folder", s)
+        }
+        "settings" => ("Settings".into(), "settings", vec![filled("rows", "List", json!({}), "settings")]),
+        "look" => {
+            let s = vec![
+                filled("rows", "List", json!({}), "look"),
+                row("tools", vec![button("bring", "Bring in a theme", "plus", "importTheme", false)]),
+                text("why", "A theme is a ZIP file that sets colours, sizes and letters. Nothing in one can run."),
+            ];
+            ("How it looks".into(), "settings", s)
+        }
+        "welcome" => {
+            let s = vec![
+                text(
+                    "lead",
+                    "Books, PDFs and comics from this device, with your notes in them. Everything stays here: there is no account, and nothing is sent anywhere.",
+                ),
+                filled("rows", "List", json!({"title": "How should it look?"}), "look"),
+                row("start", vec![button("start", "Start", "book", "start", true)]),
+            ];
+            ("Welcome to WittyReader".into(), "book", s)
+        }
+        "about" => ("About WittyReader".into(), "info", vec![filled("rows", "List", json!({}), "facts")]),
+        "credits" => {
+            let none = "This build wasn't packed, so it has no list of its parts.";
+            ("What it is made with".into(), "info", vec![filled("parts", "List", json!({"emptyText": none}), "credits")])
+        }
+        "licence" => {
+            let e = shelf.credits.get(params.get("of")?.parse::<usize>().ok()?)?;
+            let from = format!("{}\n{}", e.license, e.source);
+            let mut s = vec![text("what", &from)];
+            s.extend(e.offer.as_ref().map(|offer| text("offer", offer)));
+            s.push(text("text", &e.text));
+            (format!("{} {}", e.name, e.version), "info", s)
+        }
+        _ => return None,
+    };
+    Some(Page { id: id.into(), kind: "custom".into(), title, icon: icon.into(), sections, ..Page::default() })
+}
+
+/// The pages of the menu.
+fn places() -> &'static [Page] {
+    static PLACES: OnceLock<Vec<Page>> = OnceLock::new();
+    PLACES.get_or_init(|| {
+        let page = |id: &str, title: &str, icon: &str| Page {
+            id: format!("{APP}-{id}"),
+            kind: "custom".into(),
+            title: title.into(),
+            icon: icon.into(),
+            ..Page::default()
+        };
+        vec![
+            page("library", "Library", "book"),
+            page("shelf", "Series and authors", "collection"),
+            page("notes", "Notes", "list"),
+            page("folders", "Folders", "folder"),
+        ]
+    })
+}
+
+fn parts() -> &'static ModuleSet {
+    static PARTS: OnceLock<ModuleSet> = OnceLock::new();
+    PARTS.get_or_init(|| {
+        let source = |s: &&str| SourceSpec {
+            kind: format!("{APP}.{s}"),
+            label: (*s).into(),
+            yields: vec!["view".into(), "book".into()],
+            ..SourceSpec::default()
+        };
+        ModuleSet::new(vec![ModuleUi {
+            sdui: witty_screens::VERSION,
+            module: APP.into(),
+            sources: SOURCES.iter().map(source).collect(),
+            commands: COMMANDS
+                .iter()
+                .map(|c| CommandSpec { op: format!("{APP}:{c}"), label: (*c).into(), ..CommandSpec::default() })
+                .collect(),
+            ..ModuleUi::default()
+        }])
+    })
+}
+
+/// What a page is filled from.
+struct Data<'a> {
+    shelf: &'a Shelf,
+    params: &'a BTreeMap<String, String>,
+}
+
+fn fits(words: &str, of: &[&str]) -> bool {
+    let of = of.join(" ").to_lowercase();
+    words.to_lowercase().split_whitespace().all(|w| of.contains(w))
+}
+
+impl Data<'_> {
+    fn given(&self, k: &str) -> &str {
+        self.params.get(k).map_or("", String::as_str)
+    }
+
+    fn books(&self) -> Vec<Item> {
+        let (words, format, state) = (self.given("search"), self.given("format"), self.given("state"));
+        let (series, author) = (self.given("series"), self.given("author"));
+        let state_of = |b: &Shown| {
+            if b.done || b.reached >= 1.0 {
+                "finished"
+            } else if b.reached > 0.0 {
+                "started"
+            } else {
+                "new"
+            }
+        };
+        let mut found: Vec<&Shown> = self
+            .shelf
+            .books
+            .iter()
+            .filter(|b| words.is_empty() || fits(words, &[&b.title, &b.author, &b.series]))
+            .filter(|b| (format.is_empty() || b.format == format) && (state.is_empty() || state_of(b) == state))
+            .filter(|b| (series.is_empty() || b.series == series) && (author.is_empty() || b.author == author))
+            .collect();
+        let name = |b: &Shown| (b.title.to_lowercase(), b.key.clone());
+        found.sort_by_cached_key(|b| name(b));
+        let usual = if series.is_empty() { "read" } else { "place" };
+        let sort = Some(self.given("sort")).filter(|s| !s.is_empty()).unwrap_or(usual);
+        let down = match self.given("desc") {
+            "1" | "true" => true,
+            "0" | "false" => false,
+            _ => matches!(sort, "read" | "new"),
+        };
+        match sort {
+            "read" => found.sort_by_key(|b| b.opened.or(b.added)),
+            "new" => found.sort_by_key(|b| b.added),
+            "writer" => found.sort_by_cached_key(|b| b.author.to_lowercase()),
+            "place" => {
+                found.sort_by(|a, b| a.series.cmp(&b.series).then(a.number.unwrap_or(f64::MAX).total_cmp(&b.number.unwrap_or(f64::MAX))))
+            }
+            _ => {}
+        }
+        if down {
+            found.reverse();
+        }
+        found.into_iter().map(|b| card(b, Action::navigate(book(&b.key)))).collect()
+    }
+
+    fn reading(&self) -> Vec<Item> {
+        let mut found: Vec<&Shown> =
+            self.shelf.books.iter().filter(|b| b.opened.is_some() && !b.missing && !b.done && b.reached < 1.0).collect();
+        found.sort_by_key(|b| std::cmp::Reverse(b.opened));
+        found.into_iter().take(12).map(|b| Item { subtitle: percent(b), ..card(b, Action::navigate(read(&b.key))) }).collect()
+    }
+
+    fn groups(&self, by: &str) -> Vec<Item> {
+        let mut found: BTreeMap<(String, &str), usize> = BTreeMap::new();
+        for b in &self.shelf.books {
+            let name = if by == "series" { &b.series } else { &b.author };
+            if !name.is_empty() {
+                *found.entry((name.to_lowercase(), name)).or_default() += 1;
+            }
+        }
+        let count = |n: usize| if n == 1 { "1 book".to_owned() } else { format!("{n} books") };
+        found
+            .into_iter()
+            .map(|((_, name), n)| Item {
+                trailing: count(n),
+                ..line(name, "collection", name, "", Some(Action::navigate(address(LIBRARY, &[(by, name)]))))
+            })
+            .collect()
+    }
+
+    fn notes(&self) -> Vec<Item> {
+        let (words, what, colour, of) = (self.given("search"), self.given("what"), self.given("colour"), self.given("of"));
+        let key = self.given("key");
+        let one = |n: &Note| {
+            let m = &n.mark;
+            let quote = if m.quote.trim().is_empty() { notes::called(m).to_owned() } else { m.quote.trim().chars().take(300).collect() };
+            let place = format!("{}, part {}", notes::called(m), m.chapter + 1);
+            let from = if key.is_empty() { format!("{}. {place}", n.title) } else { place };
+            let under = if m.note.is_empty() { from } else { format!("{}. {from}", m.note.trim()) };
+            let id = format!("{}-{}", n.key, m.id);
+            let mut open = command("openNote").with("key", n.key.as_str()).with("id", m.id);
+            open.item.clone_from(&n.key);
+            Item {
+                trailing: notes::made(m).map(notes::day).unwrap_or_default(),
+                ..line(&id, mark_icon(&m.kind), &quote, &under, Some(open))
+            }
+        };
+        let of_colour =
+            |m: &witty_app::Mark| if m.kind == "highlight" && m.color.is_empty() { "yellow".to_owned() } else { m.color.clone() };
+        self.shelf
+            .notes
+            .iter()
+            .filter(|n| key.is_empty() || n.key == key)
+            .filter(|n| of.is_empty() || n.key == of)
+            .filter(|n| what.is_empty() || n.mark.kind == what)
+            .filter(|n| colour.is_empty() || of_colour(&n.mark) == colour)
+            .filter(|n| self.given("written").is_empty() || !n.mark.note.trim().is_empty())
+            .filter(|n| words.is_empty() || fits(words, &[&n.mark.quote, &n.mark.note, &n.title]))
+            .map(one)
+            .collect()
+    }
+
+    fn about_book(&self) -> Vec<Item> {
+        let Some(b) = self.shelf.book(self.given("key")) else { return Vec::new() };
+        let mut out = vec![line("format", "book", format_name(b.format), &percent(b), None)];
+        if !b.series.is_empty() {
+            let place = b.number.map(|n| format!("Number {n}")).unwrap_or_default();
+            out.push(line("series", "collection", &b.series, &place, Some(Action::navigate(address(LIBRARY, &[("series", &b.series)])))));
+        }
+        if !b.author.is_empty() {
+            out.push(line(
+                "author",
+                "collection",
+                &b.author,
+                "Everything by them",
+                Some(Action::navigate(address(LIBRARY, &[("author", &b.author)]))),
+            ));
+        }
+        let folder = b.file.parent().unwrap_or(Path::new("")).display().to_string();
+        let name = b.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let show = (!b.missing).then(|| command("reveal").with("key", b.key.as_str()));
+        out.push(line("file", "folder", &name, &folder, show));
+        out
+    }
+
+    fn settings(&self) -> Vec<Item> {
+        let go = |to: &str| Some(Action::navigate(to));
+        let mut out = vec![
+            line("folders", "folder", "Folders", "Where the app looks for books", go("/page/wittyreader-folders")),
+            line("look", "settings", "How it looks", "Look, theme and the size of the words", go("/page/wittyreader-look")),
+        ];
+        for (i, name) in self.shelf.modules.iter().enumerate() {
+            out.push(line(&format!("module{i}"), "settings", name, "How it reads", go(&format!("/module/{i}"))));
+        }
+        out.push(line("about", "info", "About WittyReader", "", go("/page/wittyreader-about")));
+        out
+    }
+
+    fn look(&self) -> Vec<Item> {
+        let kept = &self.shelf.kept;
+        let select = |value: &str, options: Vec<EnumOption>| Control {
+            kind: "select".into(),
+            value: Some(value.into()),
+            options,
+            ..Control::default()
+        };
+        let looks = &catalogue::catalogue().experiences;
+        let looks = looks.iter().map(|l| EnumOption { hint: l.tagline.clone(), ..option(&l.id, &l.name) }).collect();
+        let themes =
+            std::iter::once(option("", "The Look's own")).chain(self.shelf.themes.iter().map(|t| option(&t.id, &t.name))).collect();
+        let size = Control {
+            kind: "slider".into(),
+            value: Some(json!((kept.text_size * 100.0).round())),
+            min: Some(60.0),
+            max: Some(250.0),
+            step: 10.0,
+            unit: "%".into(),
+            ..Control::default()
+        };
+        vec![
+            set("look", "Look", "How the pages and the menu are made", select(&kept.look, looks)),
+            set("theme", "Theme", "The colours", select(&kept.theme, themes)),
+            set(
+                "matches",
+                "Match this device",
+                "Dark or light, as the system is",
+                Control { kind: "switch".into(), value: Some(kept.matches.into()), ..Control::default() },
+            ),
+            set("textSize", "Size of the words in books", "", size),
+        ]
+    }
+
+    fn folders(&self) -> Vec<Item> {
+        let one = |f: &crate::library::Watched| {
+            let path = f.path.display().to_string();
+            let n = self.shelf.books.iter().filter(|b| b.file.starts_with(&f.path)).count();
+            let question = format!("Take {} out of the library? The files in it stay, and so do your notes.", f.name);
+            let action = asked(command("removeFolder").with("path", path.as_str()), question);
+            let trailing = if f.missing { "Not found".into() } else { format!("{n} found") };
+            Item { trailing, ..line(&path, "folder", &f.name, &path, Some(action)) }
+        };
+        self.shelf.folders.iter().map(one).collect()
+    }
+
+    fn credits(&self) -> Vec<Item> {
+        let one = |(n, e): (usize, &witty_credits::Entry)| {
+            let to = address("/page/wittyreader-licence", &[("of", &n.to_string())]);
+            line(&n.to_string(), "info", &format!("{} {}", e.name, e.version), &e.license, Some(Action::navigate(to)))
+        };
+        self.shelf.credits.iter().enumerate().map(one).collect()
+    }
+
+    fn facts(&self) -> Vec<Item> {
+        let web = |url: &str| Some(Action { kind: "external".into(), url: url.into(), ..Action::default() });
+        vec![
+            line("version", "info", "Version", env!("CARGO_PKG_VERSION"), None),
+            line("reads", "book", "Reads", &self.shelf.endings.join(", ").to_uppercase(), None),
+            line("modules", "collection", "Made with", &self.shelf.modules.join(", "), None),
+            line("licence", "info", "Free software", "GPL-3.0-or-later", None),
+            line(
+                "credits",
+                "collection",
+                "What it is made with",
+                "Every part, and its licence",
+                Some(Action::navigate("/page/wittyreader-credits")),
+            ),
+            line("source", "share", "Source code", env!("CARGO_PKG_REPOSITORY"), web(env!("CARGO_PKG_REPOSITORY"))),
+        ]
+    }
+}
+
+fn mark_icon(kind: &str) -> &'static str {
+    match kind {
+        "bookmark" => "star",
+        "ink" => "share",
+        _ => "list",
+    }
+}
+
+impl Resolver for Data<'_> {
+    fn items(&self, req: &SourceRequest) -> Result<SourceResult, SourceError> {
+        let kind = req.source.text("type").strip_prefix("wittyreader.").unwrap_or_default();
+        let items = match kind {
+            "reading" => self.reading(),
+            "books" => self.books(),
+            "groups" => self.groups(req.source.text("by")),
+            "notes" => self.notes(),
+            "about-book" => self.about_book(),
+            "folders" => self.folders(),
+            "settings" => self.settings(),
+            "look" => self.look(),
+            "facts" => self.facts(),
+            "credits" => self.credits(),
+            _ => Vec::new(),
+        };
+        let total = items.len();
+        let items: Vec<Item> = items.into_iter().skip(req.offset).take(req.limit).collect();
+        Ok(SourceResult { more: req.offset + items.len() < total, total, items, ..SourceResult::default() })
+    }
+
+    fn each(&self, _: &str, _: &[String], _: usize) -> Result<Vec<Each>, SourceError> {
+        Ok(Vec::new())
+    }
+
+    fn subject(&self) -> Result<Item, SourceError> {
+        let b = self.shelf.book(self.given("key")).ok_or(SourceError::NotFound)?;
+        let act = |id: &str, label: &str, icon: &str, action: Action| ItemAction {
+            id: id.into(),
+            label: label.into(),
+            icon: icon.into(),
+            action: Some(action),
+            ..ItemAction::default()
+        };
+        let with = |op: &str| command(op).with("key", b.key.as_str());
+        let label = if b.done || b.reached >= 1.0 {
+            "Read again"
+        } else if b.reached > 0.0 {
+            "Continue"
+        } else {
+            "Read"
+        };
+        let mut actions = Vec::new();
+        if !b.missing {
+            actions.push(act("read", label, "book", Action::navigate(read(&b.key))));
+        }
+        actions.push(act("export", "Export its notes", "share", with("exportBook")));
+        let question = format!("Take {} out of the library? Its file stays, and so do your notes.", b.title);
+        actions.push(act("remove", "Remove", "close", asked(with("remove"), question)));
+        let mut item = card(b, Action::navigate(read(&b.key)));
+        (item.actions, item.action) = (actions, None);
+        Ok(item)
+    }
+
+    fn seasons(&self, _: &str) -> Result<Vec<Item>, SourceError> {
+        Ok(Vec::new())
+    }
+
+    fn facets(&self, _: &str, fields: &[String]) -> Result<Vec<Facet>, SourceError> {
+        let facet =
+            |id: &str, label: &str, options: Vec<EnumOption>| Facet { id: id.into(), label: label.into(), options, ..Facet::default() };
+        let one = |id: &String| {
+            Some(match id.as_str() {
+                "format" => facet(id, "Kind", vec![option("book", "Books"), option("pdf", "PDFs"), option("comic", "Comics")]),
+                "state" => {
+                    facet(id, "Read", vec![option("new", "Not started"), option("started", "Started"), option("finished", "Finished")])
+                }
+                "what" => facet(
+                    id,
+                    "Type",
+                    vec![option("highlight", "Highlights and notes"), option("bookmark", "Bookmarks"), option("ink", "Drawings")],
+                ),
+                "colour" => facet(id, "Colour", COLOURS.iter().map(|(id, name, _)| option(id, name)).collect()),
+                "written" => facet(id, "Words", vec![option("1", "Only with your own words")]),
+                "of" => {
+                    let mut books: Vec<EnumOption> = Vec::new();
+                    for n in self.shelf.notes.iter() {
+                        if books.last().is_none_or(|b| b.value != n.key) {
+                            books.push(option(&n.key, &n.title));
+                        }
+                    }
+                    facet(id, "Book", books)
+                }
+                _ => return None,
+            })
+        };
+        Ok(fields.iter().filter_map(one).collect())
+    }
+}
+
+/// The colours of highlights: how a module keeps one, what it is called, and what it looks like.
+pub const COLOURS: [(&str, &str, &str); 4] =
+    [("yellow", "Yellow", "#ffd60a"), ("green", "Green", "#34c759"), ("blue", "Blue", "#0a84ff"), ("pink", "Pink", "#ff375f")];
+
+fn context<'a>(data: &'a Data<'a>, seen: &Seen) -> RenderContext<'a> {
+    let viewport = Viewport { width: seen.size.0 as i64, height: seen.size.1 as i64 };
+    RenderContext {
+        platform: "desktop".into(),
+        profile: profile_for(&seen.form, "").with_viewport(&viewport),
+        viewport,
+        locale: seen.locale.clone(),
+        capabilities: if seen.reduce_motion { vec!["reducedMotion".into()] } else { Vec::new() },
+        admin: true,
+        server_name: "WittyReader".into(),
+        modules: vec![APP.into()],
+        params: data.params.clone(),
+        resolver: Some(data),
+        ui: Some(parts()),
+        experience: catalogue::experience(&data.shelf.kept.look).or_else(|| catalogue::experience("lumen")),
+        ..RenderContext::default()
+    }
+}
+
+/// One of the app's pages, laid out for the window. `None`: there is none at this address.
+pub fn page(shelf: &Shelf, route: &str, seen: &Seen) -> Option<Document> {
+    let (path, params) = split(route);
+    let page = page_of(shelf, path.strip_prefix("/page/")?, &params)?;
+    let data = Data { shelf, params: &params };
+    render(&page, &context(&data, seen)).map_err(|e| log::error!("{path} can't be drawn: {e}")).ok()
+}
+
+/// The rest of a list of a page, by the address the page says for it.
+pub fn more(shelf: &Shelf, route: &str, url: &str, seen: &Seen) -> Option<SectionItems> {
+    let (path, params) = split(route);
+    let page = page_of(shelf, path.strip_prefix("/page/")?, &params)?;
+    let (of, asked) = split(url);
+    let node = of.split_once("/sections/")?.1.split('/').next()?;
+    let offset = asked.get("cursor").and_then(|c| c.parse().ok()).unwrap_or(0);
+    let data = Data { shelf, params: &params };
+    render_section(&page, &unescape(node), offset, "", &context(&data, seen)).ok()
+}
+
+/// The app's menu.
+pub fn menu(shelf: &Shelf, seen: &Seen) -> Menu {
+    let params = BTreeMap::new();
+    let data = Data { shelf, params: &params };
+    let ctx = context(&data, seen);
+    let items =
+        places().iter().map(|p| NavItem { id: p.id.clone(), kind: "page".into(), page: p.id.clone(), ..NavItem::default() }).collect();
+    let mut menu = render_navigation(&Navigation { items, ..Navigation::default() }, &|id| places().iter().find(|p| p.id == id), &[], &ctx);
+    menu.shell = ctx.experience.map(|look| shell_for(look, &seen.form));
+    menu
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shelf() -> Shelf {
+        let book = |key: &str, title: &str, reached: f64| Shown {
+            key: key.into(),
+            format: "book",
+            title: title.into(),
+            author: "A. Nobody".into(),
+            opened: (reached > 0.0).then(jiff::Timestamp::now),
+            reached,
+            ..Shown::default()
+        };
+        Shelf { books: vec![book("a", "The lamp", 0.5), book("b", "The tide", 0.0)], ..Shelf::default() }
+    }
+
+    #[test]
+    fn an_address_comes_apart_as_it_was_put_together() {
+        let to = address(LIBRARY, &[("series", "Lamps & tides"), ("none", "")]);
+        let (path, params) = split(&to);
+        assert_eq!((path, params["series"].as_str(), params.len()), (LIBRARY, "Lamps & tides", 1));
+    }
+
+    #[test]
+    fn every_page_draws_with_books_and_without() {
+        let seen = Seen { size: (1200.0, 800.0), form: "desktop".into(), locale: "en".into(), reduce_motion: false };
+        for shelf in [shelf(), Shelf::default()] {
+            for id in ["library", "shelf", "notes", "folders", "settings", "look", "welcome", "about", "credits"] {
+                assert!(page(&shelf, &format!("/page/wittyreader-{id}"), &seen).is_some(), "{id}");
+            }
+            assert!(page(&shelf, &book("z"), &seen).is_none(), "a book that isn't there has no page");
+        }
+        assert!(page(&shelf(), &book("a"), &seen).is_some());
+        assert_eq!(menu(&shelf(), &seen).items.len(), 5);
+    }
+
+    #[test]
+    fn searching_looks_at_every_word() {
+        let shelf = shelf();
+        let find = |words: &str| {
+            let params = BTreeMap::from([("search".to_owned(), words.to_owned())]);
+            Data { shelf: &shelf, params: &params }.books().len()
+        };
+        assert_eq!((find("nobody lamp"), find("nobody"), find("lamp tide")), (1, 2, 0));
+    }
+}

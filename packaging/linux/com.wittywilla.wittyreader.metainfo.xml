@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.wittywilla.wittyreader</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>WittyReader</name>
+  <summary>Read books, PDFs and comics on your own device</summary>
+  <developer id="com.wittywilla"><name>WittyWilla</name></developer>
+  <description>
+    <p>A library of the books, PDFs and comics on this computer, with highlights, notes, bookmarks and drawings. It works with no network, and nothing leaves your device.</p>
+  </description>
+  <launchable type="desktop-id">com.wittywilla.wittyreader.desktop</launchable>
+  <url type="homepage">https://github.com/wittywilla/WittyReader</url>
+  <content_rating type="oars-1.1"/>
+  <supports><control>pointing</control><control>keyboard</control><control>touch</control><control>tablet</control></supports>
+</component>

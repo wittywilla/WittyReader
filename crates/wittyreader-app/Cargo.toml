@@ -1,0 +1,37 @@
+[package]
+name = "wittyreader-app"
+description = "WittyReader's window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wittyreader"
+path = "src/main.rs"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+log = { version = "0.4", features = ["std"] }
+open = "5"
+rfd = "0.18"
+serde_json = "1"
+sys-locale = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+vello_cpu = { version = "0.5", default-features = false, features = ["std", "u8_pipeline"] }
+witty-api.workspace = true
+witty-app.workspace = true
+witty-page.workspace = true
+witty-paint.workspace = true
+witty-scene.workspace = true
+witty-screens.workspace = true
+witty-shell.workspace = true
+wittyreader = { path = "../wittyreader" }
+
+[dev-dependencies]
+witty-credits.workspace = true
+
+[lints]
+workspace = true

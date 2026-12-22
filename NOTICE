@@ -11,27 +11,13 @@ or (at your option) any later version: see LICENSE. If you redistribute it or
 build on it, please keep the attribution notices in this NOTICE file - in a
 NOTICE file, in documentation, or in an "About" display.
 
-WittyReader is built from the WittyInk, WittyEbook, WittyPDF and WittyComics
-plugins (Copyright 2026 WittyWilla and contributors, GNU Affero General Public
-License v3.0 or later), which stay under that licence inside the built app.
-Its themes' colours (src/themes.json) are those of WittyMediaServer's built-in
-themes, by the same authors.
+WittyReader comes with the WittyEbook, WittyPDF and WittyComics modules
+(Copyright 2026 WittyWilla and contributors, GNU Affero General Public License
+v3.0 or later), which run as programs of their own and stay under that licence.
+It is built with WittyMediaSDK (AGPL-3.0-or-later, its window and drawing
+crates GPL-3.0), by the same authors. AGPL-3.0 and GPL-3.0
+are compatible (GPL-3.0 section 13), and the source of all of them is public.
 
-Third-party components bundled in the built app:
-- pdf.js (pdfjs-dist), Copyright Mozilla Foundation - Apache License 2.0, with its
-  image decoders in assets/pdfjs-<version>/: OpenJPEG (BSD 2-Clause), PDFium's
-  JBIG2 decoder (BSD 3-Clause), qcms (MIT) and a colour profile (CC0). Each one's
-  licence is in that folder.
-- React and React DOM, Copyright Meta Platforms, Inc. and affiliates - MIT
-- fflate, Copyright Arjun Barrett - MIT
-
-Third-party components in the installers only, not in the zip of the web app:
-- Electron, Copyright Electron contributors - MIT. It bundles Chromium and FFmpeg,
-  whose licences ship with every installed copy, in LICENSE.electron.txt and
-  LICENSES.chromium.html.
-
-WittyMediaServer's web renderer, design-system stylesheets, themes and fonts (src/web/, public/themes/, public/fonts/)
-are copied unchanged by scripts/sync-web.mjs from WittyMediaServer (AGPL-3.0-or-later, WittyWilla and contributors;
-the fonts are SIL OFL 1.1, their licences are in public/fonts/). They keep their own licence headers. AGPL-3.0 and
-GPL-3.0 are compatible (GPL-3.0 section 13): the combined app is distributed under the terms of both, and its
-source is public.
+Every other part, with its version, its licence in full and where its source is,
+is listed in credits/CREDITS.md beside the app, in modules/<id>/CREDITS.md for
+each module, and in the app under Settings, About WittyReader.

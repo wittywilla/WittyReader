@@ -1,0 +1,1163 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 WittyWilla and contributors
+
+//! An open book: its pages, and around them what goes to a chapter, finds words, and writes on the page. What
+//! a page looks like, where the person is and what they wrote are all `witty_app::Book`'s.
+
+use crate::{
+    artwork::Artwork,
+    ink,
+    parts::{Draw, How, READ, id, press},
+    work::{Done, Work, said},
+};
+use std::path::PathBuf;
+use witty_api::Problem;
+use witty_app::{Book, Hit, Look, Mark, Stroke, Tool, Turn};
+use witty_page::{Measure, Space, still_scene};
+use witty_paint::Text;
+use witty_scene::{Access, Direction, Fill, NodeId, Paint, Range, Rect, Rgba, Role, Scene, TextStyle, Theme};
+use witty_screens::PropsExt;
+use witty_shell::{Ask, Event, Key, NamedKey, Viewport};
+use wittyreader::{
+    library::{self, Library},
+    notes,
+    pages::COLOURS,
+    reader::Opened,
+};
+
+/// The colours of pens.
+const INKS: [(&str, &str); 6] =
+    [("Black", "#1c1c1e"), ("White", "#f2f2f7"), ("Blue", "#0a84ff"), ("Red", "#ff375f"), ("Green", "#34c759"), ("Yellow", "#ffd60a")];
+/// How near the eraser has to come to a line.
+const NEAR: f32 = 6.0;
+/// How far a press may move and still be a tap.
+const STILL: f32 = 6.0;
+/// The most a page of pictures is enlarged.
+const CLOSEST: f32 = 6.0;
+/// The most rows of a panel.
+const ROWS: usize = 1500;
+/// The most letters of a note.
+const LONGEST: usize = 8000;
+
+/// What is in the person's hand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hand {
+    Pen,
+    Pencil,
+    Marker,
+    Eraser,
+}
+
+impl Hand {
+    const ALL: [(Self, &'static str, &'static str); 4] = [
+        (Self::Pen, "pen", "Pen"),
+        (Self::Pencil, "pencil", "Pencil"),
+        (Self::Marker, "marker", "Highlighter"),
+        (Self::Eraser, "eraser", "Eraser"),
+    ];
+
+    /// The tool it draws with, its thinnest line and how much it covers.
+    fn draws(self) -> (Tool, f32, f32) {
+        match self {
+            Self::Pen | Self::Eraser => (Tool::Pen, 2.4, 1.0),
+            Self::Pencil => (Tool::Pencil, 1.6, 0.8),
+            Self::Marker => (Tool::Marker, 14.0, 0.35),
+        }
+    }
+}
+
+/// What is open beside the page.
+#[derive(Clone, PartialEq)]
+enum Panel {
+    None,
+    Contents,
+    Find,
+    Notes,
+    Note(Draft),
+}
+
+/// A note that is being written.
+#[derive(Clone, PartialEq)]
+struct Draft {
+    /// The mark it is on. None: what is selected becomes one.
+    of: Option<Mark>,
+    quote: String,
+    colour: String,
+    words: String,
+}
+
+/// What the pointer did on the page. It is worked out as the page is drawn, where letters can be measured.
+enum Touch {
+    Tap(f32, f32),
+    Select((f32, f32), (f32, f32)),
+    Wrote(Vec<[f32; 3]>),
+    Erase(Vec<[f32; 3]>),
+}
+
+struct Drag {
+    from: (f32, f32),
+    last: (f32, f32),
+    moved: bool,
+    points: Vec<[f32; 3]>,
+}
+
+/// What an open book is drawn with.
+pub struct Around<'a> {
+    /// The window.
+    pub viewport: &'a Viewport,
+    /// How the pages of books look.
+    pub look: &'a Look,
+    /// The theme, as pages know it.
+    pub theme: &'a witty_screens::scene::Theme,
+    /// The theme, as the window knows it.
+    pub colours: &'a Theme,
+    /// Who does what takes time.
+    pub work: &'a Work,
+    /// The pictures.
+    pub art: &'a mut Artwork,
+}
+
+/// An open book.
+pub struct Reading {
+    /// Its file.
+    pub file: PathBuf,
+    author: String,
+    module: usize,
+    book: Book,
+    bars: bool,
+    panel: Panel,
+    hand: Option<Hand>,
+    ink: usize,
+    thick: usize,
+    drawn: Vec<i64>,
+    find: String,
+    looking: bool,
+    hits: Option<(String, Vec<Hit>)>,
+    /// Where the page is in the window.
+    area: Rect,
+    zoom: f32,
+    pan: (f32, f32),
+    drag: Option<Drag>,
+    touches: Vec<Touch>,
+    force: Option<f32>,
+    links: Vec<witty_screens::Action>,
+    /// The lines that are in the picture of them, where it is, and its address.
+    shown: Option<(Vec<Stroke>, Rect, f32, String)>,
+    live: Option<String>,
+    made: u64,
+    /// A page is being turned, and what is wanted after it.
+    turning: bool,
+    then: Option<Turn>,
+    /// Where the bar at the foot is held.
+    seek: Option<f64>,
+    shown_bar: Rect,
+    /// The newest line there was when the book opened, or that can be taken back.
+    newest: i64,
+}
+
+/// What a press on an open book asks of the window.
+pub enum Asks {
+    /// Nothing more.
+    Nothing,
+    /// The book is closed.
+    Close,
+    /// This is said for a moment.
+    Say(String, bool),
+    /// Words in books are this much larger or smaller.
+    Size(f32),
+}
+
+fn place(c: f64, of: usize, pictures: bool) -> String {
+    let n = (c as usize + 1).min(of);
+    if pictures { format!("page {n}") } else { format!("part {n}") }
+}
+
+impl Reading {
+    /// A book that was just opened.
+    pub fn new(file: PathBuf, author: String, opened: Opened) -> Self {
+        let newest = opened.book.marks().iter().filter(|m| m.kind == "ink").map(|m| m.id).max().unwrap_or(0);
+        Self {
+            file,
+            author,
+            module: opened.module,
+            book: opened.book,
+            bars: true,
+            panel: Panel::None,
+            hand: None,
+            ink: 0,
+            thick: 0,
+            drawn: Vec::new(),
+            find: String::new(),
+            looking: false,
+            hits: None,
+            area: Rect::default(),
+            zoom: 1.0,
+            pan: (0.0, 0.0),
+            drag: None,
+            touches: Vec::new(),
+            force: None,
+            links: Vec::new(),
+            shown: None,
+            live: None,
+            made: 0,
+            turning: false,
+            then: None,
+            seek: None,
+            shown_bar: Rect::default(),
+            newest,
+        }
+    }
+
+    /// Its title.
+    pub fn title(&self) -> &str {
+        self.book.title()
+    }
+
+    /// The book itself.
+    pub fn book(&self) -> &Book {
+        &self.book
+    }
+
+    /// Its pages are pictures, not words that are laid out.
+    fn pictures(&self) -> bool {
+        !self.book.takes_selections()
+    }
+
+    fn page() -> NodeId {
+        id("page")
+    }
+
+    // What is done on other threads.
+
+    fn turn(&mut self, to: Turn, work: &Work) {
+        self.book.unselect();
+        if self.turning {
+            self.then = Some(to);
+            return;
+        }
+        self.turning = true;
+        let book = self.book.clone();
+        work.start(async move { Done::Turned(book.turn(to).await.map_err(|p| said(&p))) });
+    }
+
+    fn go<F>(&mut self, work: &Work, how: impl FnOnce(Book) -> F)
+    where
+        F: Future<Output = Result<bool, Problem>> + Send + 'static,
+    {
+        self.turning = true;
+        let going = how(self.book.clone());
+        work.start(async move { Done::Turned(going.await.map_err(|p| said(&p))) });
+    }
+
+    fn mark<F>(&self, work: &Work, how: impl FnOnce(Book) -> F)
+    where
+        F: Future<Output = Result<String, Problem>> + Send + 'static,
+    {
+        let doing = how(self.book.clone());
+        work.start(async move { Done::Marked(doing.await.map_err(|p| said(&p))) });
+    }
+
+    /// The page was turned, or there was none to turn to.
+    pub fn turned(&mut self, how: Result<bool, String>, library: &Library, work: &Work, ask: &mut Ask) -> Asks {
+        self.turning = false;
+        self.pan = (0.0, 0.0);
+        library.reached(&self.file, &self.book);
+        ask.refresh();
+        match how {
+            Err(e) => {
+                self.then = None;
+                Asks::Say(e, true)
+            }
+            Ok(true) => {
+                if let Some(to) = self.then.take() {
+                    self.turn(to, work);
+                }
+                ask.announce(self.told());
+                Asks::Nothing
+            }
+            Ok(false) => {
+                self.then = None;
+                let (at, of) = self.book.place();
+                let words = if at as usize + 1 >= of { "That was the last page." } else { "There is nothing further that way." };
+                Asks::Say(words.into(), false)
+            }
+        }
+    }
+
+    /// What was looked for was found.
+    pub fn found(&mut self, words: String, how: Result<Vec<Hit>, String>) -> Asks {
+        self.looking = false;
+        match how {
+            Ok(hits) => {
+                self.hits = Some((words, hits));
+                Asks::Nothing
+            }
+            Err(e) => Asks::Say(e, true),
+        }
+    }
+
+    /// Where the person is, in words.
+    fn told(&self) -> String {
+        let (at, of) = self.book.place();
+        let n = (at as usize + 1).min(of);
+        if self.pictures() {
+            return format!("Page {n} of {of}");
+        }
+        let (sheet, sheets) = self.book.sheet();
+        format!("Part {n} of {of}, page {} of {sheets}", sheet + 1)
+    }
+
+    fn cites(&self, quote: &str, at: f64) -> String {
+        notes::citation(quote, self.book.title(), &self.author, &place(at, self.book.len(), self.pictures()))
+    }
+
+    // The page.
+
+    fn inside(&self, x: f32, y: f32) -> (f32, f32) {
+        (x - self.area.x - self.pan.0, y - self.area.y - self.pan.1)
+    }
+
+    /// Keeps an enlarged page where some of it is seen.
+    fn hold(&mut self) {
+        let room = |size: f32| size * (self.zoom - 1.0);
+        self.pan = (self.pan.0.clamp(-room(self.area.w), 0.0), self.pan.1.clamp(-room(self.area.h), 0.0));
+    }
+
+    /// Enlarges a page of pictures around a place of the window.
+    fn enlarge(&mut self, by: f32, x: f32, y: f32) {
+        let (px, py) = self.inside(x, y);
+        let zoom = (self.zoom * by).clamp(1.0, CLOSEST);
+        let by = zoom / self.zoom;
+        self.zoom = zoom;
+        self.pan = (self.pan.0 + px * (1.0 - by), self.pan.1 + py * (1.0 - by));
+        self.hold();
+    }
+
+    fn handle(&mut self, a: &Around<'_>, text: &mut Text) {
+        for touch in std::mem::take(&mut self.touches) {
+            let mut measure = Measure(text);
+            match touch {
+                Touch::Tap(x, y) => {
+                    let (px, py) = self.inside(x, y);
+                    if let Some(mark) = self.book.highlight_at(px, py, &mut measure) {
+                        self.edit(mark);
+                    } else if self.book.selected().is_some() {
+                        self.book.unselect();
+                    } else {
+                        let part = (x - self.area.x) / self.area.w.max(1.0);
+                        let on = if self.book.right_to_left() { Turn::Back } else { Turn::Next };
+                        let back = if self.book.right_to_left() { Turn::Next } else { Turn::Back };
+                        match part {
+                            p if p < 0.3 => self.turn(back, a.work),
+                            p if p > 0.7 => self.turn(on, a.work),
+                            _ => {
+                                self.bars = !self.bars;
+                                self.panel = Panel::None;
+                            }
+                        }
+                    }
+                }
+                Touch::Select(from, to) => {
+                    let (from, to) = (self.inside(from.0, from.1), self.inside(to.0, to.1));
+                    self.book.select(from, to, &mut measure);
+                }
+                Touch::Wrote(points) => {
+                    let stroke = self.stroke(&points);
+                    match self.book.written(&stroke, &mut measure) {
+                        Ok(mark) => self.mark(a.work, |b| async move { b.add_mark(&mark).await.map(|_| String::new()) }),
+                        Err(p) => log::warn!("A line isn't kept: {}", said(&p)),
+                    }
+                }
+                Touch::Erase(points) => {
+                    let lines = self.book.strokes(&mut measure);
+                    let at: Vec<(f32, f32)> = points.iter().map(|[x, y, _]| self.inside(*x, *y)).collect();
+                    let gone: Vec<i64> = lines.iter().filter(|s| at.iter().any(|(x, y)| s.touches(*x, *y, NEAR))).map(|s| s.id).collect();
+                    if !gone.is_empty() {
+                        self.mark(a.work, |b| async move {
+                            for id in gone {
+                                b.remove_mark(id).await?;
+                            }
+                            Ok(String::new())
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// The line these points of the window make, in the page's own points.
+    fn stroke(&self, points: &[[f32; 3]]) -> Stroke {
+        let (tool, thin, opacity) = self.hand.unwrap_or(Hand::Pen).draws();
+        let points = points.iter().map(|[x, y, p]| {
+            let (x, y) = self.inside(*x, *y);
+            [x, y, *p]
+        });
+        let width = thin * [1.0, 1.7, 2.8][self.thick.min(2)];
+        Stroke { id: 0, tool, width, opacity, color: INKS[self.ink.min(INKS.len() - 1)].1.into(), points: points.collect() }
+    }
+
+    fn edit(&mut self, mark: Mark) {
+        let colour = if mark.color.is_empty() { "yellow".to_owned() } else { mark.color.clone() };
+        self.panel = Panel::Note(Draft { quote: mark.quote.clone(), colour, words: mark.note.clone(), of: Some(mark) });
+        self.bars = true;
+    }
+
+    /// The screen.
+    pub fn scene(&mut self, a: &mut Around<'_>, before: Option<&Scene>, text: &mut Text) -> Scene {
+        let (v, size) = (a.viewport, 14.0 * a.viewport.comfort.text_scale);
+        let (w, h) = v.size;
+        let i = v.insets;
+        let (top, foot) = (size * 3.6, size * 2.8);
+        let whole = Rect::new(i.left, i.top, w - i.left - i.right, h - i.top - i.bottom);
+        let framed = Rect::new(whole.x, whole.y + top, whole.w, (whole.h - top - foot).max(1.0));
+        // Words stay where they are as the bars go; a picture takes the room.
+        self.area = if self.bars || !self.pictures() { framed } else { whole };
+        self.hold();
+        self.handle(a, text);
+
+        let mut scene = Scene::new(self.book.title(), v.size, a.colours);
+        let zoomed = Look { width: self.area.w * self.zoom, height: self.area.h * self.zoom, ..a.look.clone() };
+        let space = Space { size: (zoomed.width, zoomed.height), text_scale: zoomed.text_scale, ..Space::default() };
+        let mut stops = Vec::new();
+        let (title, theme) = (self.book.title().to_owned(), a.theme);
+        let still = self.book.draw(&zoomed, &mut Measure(text), |s| {
+            for stop in &s.stops {
+                if let Some(action) = stop.action.as_deref() {
+                    let words = s.access.iter().find(|x| x.part == stop.part).map_or("Link", |x| x.label.as_str());
+                    stops.push((stop.rect, action.clone(), words.to_owned()));
+                }
+            }
+            still_scene(s, &title, &space, theme)
+        });
+        let (dx, dy) = (self.area.x + self.pan.0, self.area.y + self.pan.1);
+        for (n, mut node) in still.nodes.into_iter().enumerate() {
+            node.rect = node.rect.translated(dx, dy);
+            (node.action, node.focus) = (None, None);
+            if node.access.is_some() {
+                node.id = NodeId::of(&format!("{READ}/said/{n}"));
+            }
+            if let Paint::Image { url, .. } = &mut node.paint {
+                *url = library::address(self.module, url);
+            }
+            scene.nodes.push(node);
+        }
+        self.lines(&mut scene, a, text);
+
+        let mut d = Draw::new(&mut scene, text, a.colours, size);
+        // The page itself is held: a tap turns it, and a line is drawn or words are chosen on it.
+        let focus = d.focus("");
+        let node = d.scene.push(&format!("{READ}/page"), self.area, None, Paint::None);
+        (node.focus, node.action) = (Some(focus), Some(press("next")));
+        node.access = Some(Access::new(Role::Main, format!("{}. {}. Return turns the page.", title, self.told())));
+        self.links.clear();
+        for (n, (rect, action, words)) in stops.into_iter().enumerate() {
+            let focus = d.focus("");
+            let rect = Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h);
+            let node = d.scene.push(&format!("{READ}/link/{n}"), rect, None, Paint::None);
+            if self.hand.is_none() {
+                (node.focus, node.action) = (Some(focus), Some(press(format!("link/{n}"))));
+            }
+            node.access = Some(Access::new(Role::Link, words));
+            self.links.push(action);
+        }
+        if self.bars {
+            self.top(&mut d, Rect::new(whole.x, whole.y, whole.w, top));
+            self.foot(&mut d, Rect::new(whole.x, whole.bottom() - foot, whole.w, foot));
+        }
+        if self.hand.is_some() {
+            self.tools(&mut d, framed);
+        } else if self.book.selected().is_some() && !matches!(self.panel, Panel::Note(_)) {
+            self.chosen(&mut d, framed);
+        }
+        if self.panel != Panel::None {
+            let wide = (size * 27.0).min(whole.w);
+            self.beside(&mut d, Rect::new(whole.right() - wide, framed.y, wide, framed.h), before);
+        }
+        scene.id = NodeId::of(READ);
+        scene.default_focus = Some(Self::page());
+        scene
+    }
+
+    /// The handwriting: what is kept, and the line that is being drawn.
+    fn lines(&mut self, scene: &mut Scene, a: &mut Around<'_>, text: &mut Text) {
+        let scale = a.viewport.scale;
+        let mut strokes = self.book.strokes(&mut Measure(text));
+        for s in &mut strokes {
+            s.points.iter_mut().for_each(|p| (p[0], p[1]) = (p[0] + self.area.x + self.pan.0, p[1] + self.area.y + self.pan.1));
+        }
+        let same = self.shown.as_ref().is_some_and(|(s, _, by, _)| *s == strokes && *by == scale);
+        if !same {
+            let at = ink::around(&strokes, self.area);
+            self.made += 1;
+            let old = self.shown.take().map(|(.., url)| url);
+            if let Some(picture) = ink::picture(&strokes, at, scale) {
+                let url = format!("ink:{}", self.made);
+                a.art.made(&url, old.as_deref(), picture);
+                self.shown = Some((strokes, at, scale, url));
+            }
+        }
+        let image = |url: &str| Paint::Image { url: url.into(), fill: false, radius: 0.0, placeholder: Rgba([0; 4]) };
+        if let Some((.., at, _, url)) = &self.shown {
+            let node = scene.push(&format!("{READ}/ink"), *at, None, image(url));
+            node.access = Some(Access::new(Role::Image, "What you drew on this page"));
+        }
+        let line = self.drag.as_ref().filter(|d| d.moved && self.hand.is_some_and(|h| h != Hand::Eraser));
+        if let Some(points) = line.map(|d| d.points.clone()) {
+            let mut stroke = self.stroke(&points);
+            stroke.points = points;
+            let at = ink::around(std::slice::from_ref(&stroke), self.area);
+            if let Some(picture) = ink::picture(&[stroke], at, scale) {
+                self.made += 1;
+                let url = format!("ink:{}", self.made);
+                a.art.made(&url, self.live.as_deref(), picture);
+                scene.push(&format!("{READ}/ink/live"), at, None, image(&url));
+                self.live = Some(url);
+            }
+        }
+    }
+
+    fn top(&mut self, d: &mut Draw<'_>, r: Rect) {
+        let (size, gap) = (d.size, d.size * 0.5);
+        d.surface("top", r, 0.0);
+        let high = size * 2.4;
+        let y = r.y + (r.h - high) / 2.0;
+        let back = d.wide("Close");
+        d.button("close", "top", Rect::new(r.x + gap, y, back, high), "Close", How::default());
+        let open = |p: &Panel| Some(self.panel == *p);
+        let mut all: Vec<(&str, &str, Option<bool>)> = Vec::new();
+        if !self.book.contents().is_empty() {
+            all.push(("contents", "Contents", open(&Panel::Contents)));
+        }
+        all.push(("find-open", "Search", open(&Panel::Find)));
+        if self.book.keeps_marks() {
+            all.push(("notes", "Notes", open(&Panel::Notes)));
+            all.push(("bookmark", "Bookmark", Some(self.book.bookmark().is_some())));
+        }
+        if self.book.takes_ink() {
+            all.push(("draw", "Draw", Some(self.hand.is_some())));
+        }
+        all.push(("smaller", "A−", None));
+        all.push(("larger", "A+", None));
+        let wides: Vec<f32> = all.iter().map(|(_, label, _)| d.wide(label)).collect();
+        // A narrow window has the ones that fit; the others have keys, and all are there in a wider one.
+        let room = r.w - back - gap * 3.0;
+        let mut used = 0.0;
+        let fits = wides
+            .iter()
+            .take_while(|w| {
+                used += **w + gap;
+                used <= room
+            })
+            .count();
+        let mut x = r.right() - wides[..fits].iter().map(|w| w + gap).sum::<f32>();
+        let title = Rect::new(r.x + back + gap * 3.0, r.y, x - r.x - back - gap * 6.0, r.h);
+        if title.w > size * 6.0 {
+            let style = TextStyle::new(size, d.theme.text).bold().centered();
+            let words = d.measure(self.book.title(), &style, title.w).1;
+            d.words(
+                "title",
+                Rect::new(title.x, title.y + (title.h - words) / 2.0, title.w, words),
+                self.book.title(),
+                style,
+                Role::Heading,
+            );
+        }
+        for ((part, label, on), wide) in all.into_iter().zip(wides).take(fits) {
+            d.button(part, "top", Rect::new(x, y, wide, high), label, How { on, ..How::default() });
+            x += wide + gap;
+        }
+    }
+
+    fn foot(&mut self, d: &mut Draw<'_>, r: Rect) {
+        let size = d.size;
+        d.surface("foot", r, 0.0);
+        let (at, of) = (self.seek.unwrap_or(self.book.place().0), self.book.len());
+        let words = match self.seek {
+            Some(_) => format!("Go to {}", place(at, of, self.pictures())),
+            None => self.told(),
+        };
+        let style = TextStyle::new(size * 0.85, d.theme.text_secondary);
+        let (wide, high) = d.measure(&words, &style, r.w * 0.5);
+        d.words("place", Rect::new(r.right() - wide - size, r.y + (r.h - high) / 2.0, wide + 2.0, high), &words, style, Role::Status);
+        let bar = Rect::new(r.x + size, r.y, r.w - wide - size * 3.5, r.h);
+        if bar.w < size * 6.0 || of < 2 {
+            return;
+        }
+        let far = (at / of as f64).clamp(0.0, 1.0) as f32;
+        let far = if self.book.right_to_left() { 1.0 - far } else { far };
+        let line = |x: f32, w: f32| Rect::new(x, bar.y + bar.h / 2.0 - 2.0, w, 4.0);
+        let paint = |c| Paint::Box { fill: Fill::Solid(c), radius: 2.0, border: None };
+        d.scene.push(&format!("{READ}/seek/way"), line(bar.x, bar.w), None, paint(d.theme.border));
+        let read = if self.book.right_to_left() { line(bar.x + bar.w * far, bar.w * (1.0 - far)) } else { line(bar.x, bar.w * far) };
+        d.scene.push(&format!("{READ}/seek/read"), read, None, paint(d.theme.accent));
+        let knob = Rect::new(bar.x + bar.w * far - size * 0.5, bar.y + (bar.h - size) / 2.0, size, size);
+        d.scene.push(
+            &format!("{READ}/seek/knob"),
+            knob,
+            None,
+            Paint::Box { fill: Fill::Solid(d.theme.accent), radius: size * 0.5, border: None },
+        );
+        let focus = d.focus("");
+        let node = d.scene.push(&format!("{READ}/seek"), bar, None, Paint::None);
+        (node.focus, node.action) = (Some(focus), Some(press("nothing")));
+        node.access = Some(Access::new(Role::Slider, "Place in the book").value(words).range(Range {
+            min: 0.0,
+            max: of as f64,
+            now: at,
+            step: Some(1.0),
+        }));
+        self.shown_bar = bar;
+    }
+
+    /// The tools for drawing, in one or more rows over the foot of the page.
+    fn tools(&mut self, d: &mut Draw<'_>, r: Rect) {
+        let mut all: Vec<(String, String, How, Option<Rgba>)> = Vec::new();
+        for (hand, part, label) in Hand::ALL {
+            all.push((format!("hand/{part}"), label.into(), How { on: Some(self.hand == Some(hand)), ..How::default() }, None));
+        }
+        if self.hand != Some(Hand::Eraser) {
+            for (n, label) in ["Thin", "Medium", "Thick"].into_iter().enumerate() {
+                all.push((format!("thick/{n}"), label.into(), How { on: Some(self.thick == n), ..How::default() }, None));
+            }
+            for (n, (label, hex)) in INKS.iter().enumerate() {
+                all.push((format!("ink/{n}"), (*label).into(), How { on: Some(self.ink == n), ..How::default() }, Rgba::parse(hex)));
+            }
+        }
+        if !self.drawn.is_empty() {
+            all.push(("undo".into(), "Undo".into(), How::default(), None));
+        }
+        all.push(("hand/none".into(), "Done".into(), How { main: true, ..How::default() }, None));
+        self.strip(d, r, "tools", all);
+    }
+
+    /// What can be done with the words that are selected.
+    fn chosen(&mut self, d: &mut Draw<'_>, r: Rect) {
+        let mut all: Vec<(String, String, How, Option<Rgba>)> = Vec::new();
+        if self.book.keeps_marks() {
+            all.extend(
+                COLOURS.iter().map(|(name, label, hex)| (format!("colour/{name}"), (*label).to_owned(), How::default(), Rgba::parse(hex))),
+            );
+            all.push(("note-new".into(), "Add a note".into(), How::default(), None));
+        }
+        for (part, label) in [("copy", "Copy"), ("cite", "Copy with its source"), ("unselect", "Cancel")] {
+            all.push((part.into(), label.into(), How::default(), None));
+        }
+        self.strip(d, r, "chosen", all);
+    }
+
+    fn strip(&self, d: &mut Draw<'_>, r: Rect, name: &str, all: Vec<(String, String, How, Option<Rgba>)>) {
+        let (size, gap, high) = (d.size, d.size * 0.4, d.size * 2.3);
+        let most = r.w - size * 2.0;
+        let mut rows: Vec<Vec<(usize, f32)>> = vec![Vec::new()];
+        let mut used = 0.0;
+        for (n, (_, label, _, swatch)) in all.iter().enumerate() {
+            let wide = d.wide(label) + if swatch.is_some() { size * 1.1 } else { 0.0 };
+            if used + wide + gap > most && used > 0.0 {
+                rows.push(Vec::new());
+                used = 0.0;
+            }
+            used += wide + gap;
+            rows.last_mut().expect("there is one").push((n, wide));
+        }
+        let wide_of = |row: &Vec<(usize, f32)>| row.iter().map(|(_, w)| w + gap).sum::<f32>() - gap;
+        let wide = rows.iter().map(wide_of).fold(0.0, f32::max) + gap * 2.0;
+        let tall = rows.len() as f32 * (high + gap) + gap;
+        let ground = Rect::new(r.x + (r.w - wide) / 2.0, r.bottom() - tall - size * 0.6, wide, tall);
+        d.surface(name, ground, size * 0.7);
+        let mut y = ground.y + gap;
+        for row in rows {
+            let mut x = r.x + (r.w - wide_of(&row)) / 2.0;
+            for (n, wide) in row {
+                let (part, label, how, swatch) = &all[n];
+                let rect = Rect::new(x, y, wide, high);
+                d.button(part, name, rect, label, *how);
+                if let Some(colour) = swatch {
+                    // The dot stands before the words, which are centred in what is left.
+                    let dot = Rect::new(x + size * 0.5, y + (high - size * 0.8) / 2.0, size * 0.8, size * 0.8);
+                    let paint = Paint::Box { fill: Fill::Solid(*colour), radius: size * 0.4, border: Some((1.0, d.theme.border)) };
+                    d.scene.push(&format!("{READ}/{part}/dot"), dot, None, paint);
+                }
+                x += wide + gap;
+            }
+            y += high + gap;
+        }
+    }
+
+    /// The panel beside the page.
+    fn beside(&mut self, d: &mut Draw<'_>, r: Rect, before: Option<&Scene>) {
+        let (size, edge) = (d.size, d.size);
+        d.surface("panel", r, 0.0);
+        let title = match &self.panel {
+            Panel::Contents => "Contents",
+            Panel::Find => "Search in this book",
+            Panel::Notes => "Notes in this book",
+            Panel::Note(_) => "Note",
+            Panel::None => return,
+        };
+        let close = d.wide("Close");
+        let mut y = r.y + edge;
+        d.words(
+            "panel/title",
+            Rect::new(r.x + edge, y + size * 0.4, r.w - close - edge * 3.0, size * 2.0),
+            title,
+            TextStyle::new(size * 1.15, d.theme.text).bold(),
+            Role::Heading,
+        );
+        d.button("panel-close", "", Rect::new(r.right() - close - edge, y, close, size * 2.2), "Close", How::default());
+        y += size * 2.8;
+        let list = |y: f32| Rect::new(r.x, y, r.w, (r.bottom() - y).max(1.0));
+        let row = |y: f32| Rect::new(edge * 0.3, y, r.w - edge * 0.6, 0.0);
+        let none = |d: &mut Draw<'_>, y: f32, words: &str| {
+            let style = TextStyle::new(size, d.theme.text_secondary).lines(6);
+            d.words("panel/none", Rect::new(r.x + edge, y, r.w - edge * 2.0, 0.0), words, style, Role::Status);
+        };
+        match self.panel.clone() {
+            Panel::Contents => {
+                d.scrolls("panel/list", list(y), before);
+                let mut at = 0.0;
+                for (n, c) in self.book.contents().iter().take(ROWS).enumerate() {
+                    let deep = c.depth.min(6) as f32 * size;
+                    let rect = Rect::new(row(at).x + deep, at, row(at).w - deep, 0.0);
+                    at += d.row(&format!("to/{n}"), rect, &c.title, "", None);
+                }
+                d.ends(at + edge);
+            }
+            Panel::Find => {
+                d.field(
+                    "find",
+                    Rect::new(r.x + edge, y, r.w - edge * 2.0, size * 2.5),
+                    "Words to look for",
+                    "Words to look for",
+                    &self.find,
+                    "find-now",
+                );
+                y += size * 3.2;
+                let go = d.wide("Search");
+                d.button("find-now", "", Rect::new(r.x + edge, y, go, size * 2.3), "Search", How { main: true, ..How::default() });
+                y += size * 3.0;
+                match &self.hits {
+                    _ if self.looking => none(d, y, "Looking…"),
+                    None => {}
+                    Some((words, hits)) if hits.is_empty() => none(d, y, &format!("“{words}” isn't in this book.")),
+                    Some((_, hits)) => {
+                        d.scrolls("panel/list", list(y), before);
+                        let mut at = 0.0;
+                        for (n, hit) in hits.iter().take(ROWS).enumerate() {
+                            let under = place(hit.chapter as f64, self.book.len(), self.pictures());
+                            at += d.row(&format!("hit/{n}"), row(at), hit.snippet.trim(), &under, None);
+                        }
+                        d.ends(at + edge);
+                    }
+                }
+            }
+            Panel::Notes => {
+                let marks = self.book.marks();
+                if marks.is_empty() {
+                    let how = if self.pictures() {
+                        "Mark a page with Bookmark, or draw on it."
+                    } else {
+                        "Drag over words to highlight them, mark a page with Bookmark, or draw on it."
+                    };
+                    return none(d, y, how);
+                }
+                d.scrolls("panel/list", list(y), before);
+                let mut at = 0.0;
+                for m in marks.iter().take(ROWS) {
+                    let words = if m.quote.trim().is_empty() { notes::called(m) } else { m.quote.trim() };
+                    let where_ = format!("{}, {}", notes::called(m), place(m.pos, self.book.len(), self.pictures()));
+                    let under = if m.note.trim().is_empty() { where_ } else { format!("{} ({where_})", m.note.trim()) };
+                    let colour = (m.kind != "bookmark").then(|| ink::colour(if m.color.is_empty() { "yellow" } else { &m.color }));
+                    at += d.row(&format!("mark/{}", m.id), row(at), words, &under, colour);
+                    let mut x = row(at).x + size * 0.7;
+                    for (part, label) in [("edit", "Edit"), ("delete", "Delete")] {
+                        if part == "edit" && m.kind != "highlight" {
+                            continue;
+                        }
+                        let wide = d.wide(label);
+                        d.button(
+                            &format!("{part}/{}", m.id),
+                            "list",
+                            Rect::new(x, at, wide, size * 2.0),
+                            label,
+                            How { danger: part == "delete", ..How::default() },
+                        );
+                        x += wide + size * 0.4;
+                    }
+                    at += size * 2.6;
+                }
+                d.ends(at + edge);
+            }
+            Panel::Note(note) => {
+                let style = TextStyle::new(size, d.theme.text_secondary).lines(6);
+                y += d.words("note/quote", Rect::new(r.x + edge, y, r.w - edge * 2.0, 0.0), &note.quote, style, Role::Text) + size;
+                let mut x = r.x + edge;
+                for (name, label, hex) in COLOURS {
+                    let wide = d.wide(label) + size * 0.9;
+                    if x + wide > r.right() - edge {
+                        (x, y) = (r.x + edge, y + size * 2.6);
+                    }
+                    let how = How { on: Some(note.colour == name), ..How::default() };
+                    d.button(&format!("tint/{name}"), "tints", Rect::new(x, y, wide, size * 2.2), label, how);
+                    let dot = Rect::new(x + size * 0.4, y + size * 0.75, size * 0.7, size * 0.7);
+                    let fill = Fill::Solid(ink::colour(hex));
+                    d.scene.push(
+                        &format!("{READ}/tint/{name}/dot"),
+                        dot,
+                        None,
+                        Paint::Box { fill, radius: size * 0.35, border: Some((1.0, d.theme.border)) },
+                    );
+                    x += wide + size * 0.4;
+                }
+                y += size * 3.0;
+                let high = (r.bottom() - y - size * 8.0).clamp(size * 5.0, size * 16.0);
+                d.field(
+                    "note",
+                    Rect::new(r.x + edge, y, r.w - edge * 2.0, high),
+                    "Your note",
+                    "What do you think of it?",
+                    &note.words,
+                    "note-save",
+                );
+                y += high + size * 0.8;
+                let mut x = r.x + edge;
+                let mut all = vec![
+                    ("note-save", "Save", How { main: true, ..How::default() }),
+                    ("note-cite", "Copy with its source", How::default()),
+                ];
+                if note.of.is_some() {
+                    all.push(("note-delete", "Delete", How { danger: true, ..How::default() }));
+                }
+                for (part, label, how) in all {
+                    let wide = d.wide(label);
+                    if x + wide > r.right() - edge {
+                        (x, y) = (r.x + edge, y + size * 2.7);
+                    }
+                    d.button(part, "note-actions", Rect::new(x, y, wide, size * 2.3), label, how);
+                    x += wide + size * 0.4;
+                }
+            }
+            Panel::None => {}
+        }
+    }
+
+    // What the person does.
+
+    /// Whether the pointer is held by a part of the screen.
+    pub fn grabs(&self, on: NodeId) -> bool {
+        on == Self::page() || on == id("seek")
+    }
+
+    /// Whether left and right are a part's own.
+    pub fn keeps(&self, from: NodeId, direction: Direction) -> bool {
+        matches!(direction, Direction::Left | Direction::Right) && self.grabs(from)
+    }
+
+    /// How hard the pen is pressed.
+    pub fn pressed_by(&mut self, force: Option<f32>) {
+        self.force = force;
+    }
+
+    /// The pointer moves while the page or the bar at the foot is held.
+    pub fn grabbed(&mut self, on: NodeId, x: f32, y: f32, done: bool, work: &Work, ask: &mut Ask) {
+        ask.refresh();
+        if on == id("seek") {
+            let bar = self.shown_bar;
+            let part = f64::from(((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0));
+            let part = if self.book.right_to_left() { 1.0 - part } else { part };
+            let of = self.book.len() as f64;
+            let to = if self.pictures() { (part * of).floor().min(of - 1.0) } else { (part * of).min(of - 0.001) };
+            self.seek = (!done).then_some(to);
+            if done {
+                self.go(work, |b| async move { b.go(to).await.map(|()| true) });
+            }
+            return;
+        }
+        let force = self.force.unwrap_or(0.5);
+        let new = Drag { from: (x, y), last: (x, y), moved: false, points: Vec::new() };
+        let drag = self.drag.get_or_insert(new);
+        let (dx, dy) = (x - drag.last.0, y - drag.last.1);
+        drag.moved |= (x - drag.from.0).hypot(y - drag.from.1) > STILL || self.hand.is_some();
+        if drag.points.last().is_none_or(|[px, py, _]| (px - x).hypot(py - y) > 0.4) {
+            drag.points.push([x, y, force]);
+        }
+        drag.last = (x, y);
+        let (from, moved) = (drag.from, drag.moved);
+        if self.hand.is_none() && moved {
+            if !self.pictures() {
+                self.touches.retain(|t| !matches!(t, Touch::Select(..)));
+                self.touches.push(Touch::Select(from, (x, y)));
+            } else if self.zoom > 1.0 {
+                (self.pan.0, self.pan.1) = (self.pan.0 + dx, self.pan.1 + dy);
+                self.hold();
+            }
+        }
+        if !done {
+            return;
+        }
+        let Some(drag) = self.drag.take() else { return };
+        match self.hand {
+            Some(Hand::Eraser) => self.touches.push(Touch::Erase(drag.points)),
+            Some(_) => self.touches.push(Touch::Wrote(drag.points)),
+            None if !drag.moved => self.touches.push(Touch::Tap(x, y)),
+            // A page of pictures that isn't enlarged is turned by pulling it aside.
+            None if self.pictures() && self.zoom <= 1.0 && (x - from.0).abs() > 60.0 => {
+                let on = (x < from.0) != self.book.right_to_left();
+                self.turn(if on { Turn::Next } else { Turn::Back }, work);
+            }
+            None => {}
+        }
+    }
+
+    /// Two fingers moved apart, or the wheel turned with Control held.
+    pub fn pinched(&mut self, by: f32, x: f32, y: f32) -> bool {
+        if self.pictures() && by.is_finite() {
+            self.drag = None;
+            self.enlarge(by, x, y);
+        }
+        self.pictures()
+    }
+
+    /// The wheel turned: an enlarged page moves, and any other is turned.
+    pub fn wheeled(&mut self, dx: f32, dy: f32, work: &Work) -> bool {
+        if self.zoom > 1.0 {
+            self.pan = (self.pan.0 - dx, self.pan.1 - dy);
+            self.hold();
+        } else if dy.abs() >= 8.0 && !self.turning {
+            self.turn(if dy > 0.0 { Turn::Next } else { Turn::Back }, work);
+        }
+        true
+    }
+
+    /// Back closes what is open first. `false`: nothing is, so the book closes.
+    pub fn back(&mut self) -> bool {
+        if self.panel != Panel::None {
+            self.panel = Panel::None;
+        } else if self.hand.is_some() {
+            self.hand = None;
+        } else if self.book.selected().is_some() {
+            self.book.unselect();
+        } else if self.zoom > 1.0 {
+            (self.zoom, self.pan) = (1.0, (0.0, 0.0));
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// What was typed, or a key. `None`: it isn't for the book.
+    pub fn event(&mut self, event: &Event, focused: Option<NodeId>, work: &Work, ask: &mut Ask) -> Option<Asks> {
+        ask.refresh();
+        let (on, back) = if self.book.right_to_left() { (Turn::Back, Turn::Next) } else { (Turn::Next, Turn::Back) };
+        match event {
+            Event::Type(field, words) => {
+                let (to, most) = self.typed(*field)?;
+                let room = most.saturating_sub(to.chars().count());
+                to.extend(words.chars().filter(|c| !c.is_control() || *c == '\n').take(room));
+            }
+            Event::Erase(field) => drop(self.typed(*field)?.0.pop()),
+            Event::Left | Event::Right if focused == Some(id("seek")) => {
+                let step = if self.pictures() { 1.0 } else { 0.1 };
+                let step = if (*event == Event::Right) == self.book.right_to_left() { -step } else { step };
+                let to = (self.book.place().0 + step).clamp(0.0, self.book.len() as f64 - 0.001);
+                self.go(work, |b| async move { b.go(to).await.map(|()| true) });
+            }
+            Event::SetValue(field, to) if *field == id("seek") => {
+                let to = to.clamp(0.0, self.book.len() as f64 - 0.001);
+                self.go(work, |b| async move { b.go(to).await.map(|()| true) });
+            }
+            Event::Left => self.turn(back, work),
+            Event::Right => self.turn(on, work),
+            Event::Key { key: Key::Named(named), ctrl, .. } => match named {
+                NamedKey::PageDown => self.turn(Turn::Next, work),
+                NamedKey::PageUp => self.turn(Turn::Back, work),
+                NamedKey::Home if !ctrl => self.turn(Turn::First, work),
+                NamedKey::End if !ctrl => self.turn(Turn::Last, work),
+                _ => return None,
+            },
+            Event::Key { key: Key::Char(c), ctrl: true, .. } => {
+                let part = match c {
+                    'f' => "find-open",
+                    'd' => "bookmark",
+                    'g' | 't' => "contents",
+                    'z' => "undo",
+                    'c' if self.book.selected().is_some() => "copy",
+                    '+' | '=' => "larger",
+                    '-' => "smaller",
+                    '0' => "usual",
+                    _ => return None,
+                };
+                return Some(self.press(part, work, ask));
+            }
+            _ => return None,
+        }
+        Some(Asks::Nothing)
+    }
+
+    /// The words of a field, and how many letters it takes.
+    fn typed(&mut self, field: NodeId) -> Option<(&mut String, usize)> {
+        match &mut self.panel {
+            Panel::Find if field == id("find") => Some((&mut self.find, 200)),
+            Panel::Note(note) if field == id("note") => Some((&mut note.words, LONGEST)),
+            _ => None,
+        }
+    }
+
+    fn open(&mut self, panel: Panel) {
+        self.bars = true;
+        self.panel = if self.panel == panel { Panel::None } else { panel };
+    }
+
+    /// A part of the screen was pressed.
+    pub fn press(&mut self, part: &str, work: &Work, ask: &mut Ask) -> Asks {
+        ask.refresh();
+        let (name, which) = part.split_once('/').unwrap_or((part, ""));
+        let number = which.parse::<usize>().ok();
+        match name {
+            "close" => return Asks::Close,
+            "next" => self.turn(Turn::Next, work),
+            "contents" => self.open(Panel::Contents),
+            "find-open" => {
+                self.open(Panel::Find);
+                ask.focus(if self.panel == Panel::Find { id("find") } else { Self::page() });
+            }
+            "notes" => self.open(Panel::Notes),
+            "panel-close" => {
+                self.panel = Panel::None;
+                ask.focus(Self::page());
+            }
+            "find-now" if self.find.trim().is_empty() => ask.focus(id("find")),
+            "find-now" => {
+                self.looking = true;
+                let (book, words) = (self.book.clone(), self.find.trim().to_owned());
+                work.start(async move {
+                    let hits = book.search(&words).await.map_err(|p| said(&p));
+                    Done::Found(words, hits)
+                });
+            }
+            "to" => {
+                if let Some(to) = number.and_then(|n| self.book.contents().get(n)).map(|c| c.to.clone()) {
+                    self.go(work, |b| async move { b.follow(&to).await });
+                }
+            }
+            "hit" => {
+                let hit = number.and_then(|n| self.hits.as_ref()?.1.get(n)).cloned();
+                if let Some(hit) = hit {
+                    self.go(work, |b| async move { b.show(&hit).await.map(|()| true) });
+                }
+            }
+            "link" => {
+                let Some(action) = number.and_then(|n| self.links.get(n)).cloned() else { return Asks::Nothing };
+                if action.kind == "external" {
+                    ask.open_link(action.url);
+                } else {
+                    let to = action.params.text("to").to_owned();
+                    self.go(work, |b| async move { b.follow(&to).await });
+                }
+            }
+            "mark" | "edit" | "delete" => {
+                let found = which.parse().ok().and_then(|n: i64| self.book.marks().into_iter().find(|m| m.id == n));
+                let Some(mark) = found else { return Asks::Nothing };
+                match name {
+                    "mark" => self.go(work, |b| async move { b.show_mark(&mark).await.map(|()| true) }),
+                    "edit" => {
+                        self.edit(mark);
+                        ask.focus(id("note"));
+                    }
+                    _ => self.mark(work, |b| async move { b.remove_mark(mark.id).await.map(|()| "It is gone.".into()) }),
+                }
+            }
+            "bookmark" if self.book.keeps_marks() => {
+                self.mark(work, |b| async move {
+                    b.toggle_bookmark().await.map(|on| if on { "Bookmarked." } else { "The bookmark is gone." }.into())
+                });
+            }
+            "draw" if self.hand.is_some() => self.hand = None,
+            "draw" => {
+                self.book.unselect();
+                (self.hand, self.panel) = (Some(Hand::Pen), Panel::None);
+            }
+            "hand" => self.hand = Hand::ALL.iter().find(|(_, part, _)| *part == which).map(|(hand, ..)| *hand),
+            "thick" => self.thick = number.unwrap_or(0).min(2),
+            "ink" => self.ink = number.unwrap_or(0).min(INKS.len() - 1),
+            "undo" => {
+                if let Some(last) = self.drawn.pop() {
+                    self.mark(work, move |b| async move { b.remove_mark(last).await.map(|()| String::new()) });
+                }
+            }
+            "colour" => {
+                let colour = which.to_owned();
+                self.mark(work, |b| async move { b.highlight(&colour, "").await.map(|_| String::new()) });
+            }
+            "note-new" => {
+                let quote = self.book.selected().unwrap_or_default();
+                self.panel = Panel::Note(Draft { of: None, quote, colour: "yellow".into(), words: String::new() });
+                ask.focus(id("note"));
+            }
+            "copy" | "cite" => {
+                let Some(quote) = self.book.selected() else { return Asks::Nothing };
+                ask.copy(if name == "cite" { self.cites(&quote, self.book.place().0) } else { quote });
+                self.book.unselect();
+                return Asks::Say("Copied.".into(), false);
+            }
+            "unselect" => self.book.unselect(),
+            "tint" => {
+                if let Panel::Note(note) = &mut self.panel {
+                    note.colour = which.to_owned();
+                }
+            }
+            "note-save" | "note-delete" | "note-cite" => return self.note(name, work, ask),
+            "larger" | "smaller" | "usual" if self.pictures() => {
+                let (x, y) = (self.area.x + self.area.w / 2.0, self.area.y + self.area.h / 2.0);
+                let by = match name {
+                    "larger" => 1.25,
+                    "smaller" => 0.8,
+                    _ => 1.0 / self.zoom,
+                };
+                self.enlarge(by, x, y);
+            }
+            "larger" => return Asks::Size(1.1),
+            "smaller" => return Asks::Size(1.0 / 1.1),
+            "usual" => return Asks::Size(0.0),
+            _ => {}
+        }
+        Asks::Nothing
+    }
+
+    fn note(&mut self, what: &str, work: &Work, ask: &mut Ask) -> Asks {
+        let Panel::Note(note) = self.panel.clone() else { return Asks::Nothing };
+        if what == "note-cite" {
+            let at = note.of.as_ref().map_or(self.book.place().0, |m| m.pos);
+            ask.copy(self.cites(&note.quote, at));
+            return Asks::Say("Copied.".into(), false);
+        }
+        self.panel = Panel::None;
+        ask.focus(Self::page());
+        let words = note.words.trim().to_owned();
+        match note.of {
+            Some(mark) if what == "note-delete" => {
+                self.mark(work, |b| async move { b.remove_mark(mark.id).await.map(|()| "It is gone.".into()) })
+            }
+            Some(mark) => self.mark(work, |b| async move { b.change_mark(mark.id, &note.colour, &words).await.map(|()| "Saved.".into()) }),
+            None => self.mark(work, |b| async move { b.highlight(&note.colour, &words).await.map(|_| "Saved.".into()) }),
+        }
+        Asks::Nothing
+    }
+
+    /// The person's marks changed: the lines drawn since the book opened can be taken back, last one first.
+    pub fn marked(&mut self) {
+        let lines: Vec<i64> = self.book.marks().iter().filter(|m| m.kind == "ink").map(|m| m.id).collect();
+        self.drawn.retain(|id| lines.contains(id));
+        let known = self.newest;
+        for id in lines.into_iter().filter(|id| *id > known) {
+            self.newest = id.max(self.newest);
+            self.drawn.push(id);
+        }
+    }
+
+    /// Opens at a mark, by its number.
+    pub fn show(&mut self, number: i64, work: &Work) {
+        if let Some(mark) = self.book.marks().into_iter().find(|m| m.id == number) {
+            self.go(work, |b| async move { b.show_mark(&mark).await.map(|()| true) });
+        }
+    }
+}

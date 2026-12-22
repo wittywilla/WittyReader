@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.10.0-alpha"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/wittywilla/WittyReader"
+publish = false
+
+[workspace.dependencies]
+witty-api = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8cd1d97da209981c8ddb20f22c35af3bb9f2681e" }
+witty-app = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8cd1d97da209981c8ddb20f22c35af3bb9f2681e" }
+witty-credits = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8cd1d97da209981c8ddb20f22c35af3bb9f2681e" }
+witty-screens = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8cd1d97da209981c8ddb20f22c35af3bb9f2681e" }
+witty-screens-text = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8cd1d97da209981c8ddb20f22c35af3bb9f2681e" }
+
+# The window, and how it draws: the same crates as every Witty app's.
+witty-page = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8cd1d97da209981c8ddb20f22c35af3bb9f2681e" }
+witty-paint = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8cd1d97da209981c8ddb20f22c35af3bb9f2681e" }
+witty-scene = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8cd1d97da209981c8ddb20f22c35af3bb9f2681e" }
+witty-shell = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8cd1d97da209981c8ddb20f22c35af3bb9f2681e" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
