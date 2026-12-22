@@ -9,4 +9,4 @@
 
 Titles, authors and covers come from the files. A book without a cover has an icon.
 
-It reads `.epub`, `.pdf` and `.cbz`. Copy-protected (DRM) books and PDFs with a password aren't opened.
+It reads `.epub`, `.pdf`, `.cbz` and the other kinds its readers know: **About WittyReader** in Settings lists them. Copy-protected (DRM) books and PDFs with a password aren't opened.
