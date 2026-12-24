@@ -18,7 +18,7 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | Sort | Recently read, recently added, title, author | done |
 | Shelf | Books by series and by author | done |
 | A book's page | Read or continue, export its notes, remove it, and its notes below | done |
-| Covers and titles | From the file: EPUB metadata, a PDF's first page, ComicInfo.xml | titles: module. Covers: missing for files added one by one |
+| Covers and titles | From the file: EPUB metadata, a PDF's first page, ComicInfo.xml | module. With the SDK pinned now, a file added by itself has no cover, and a book from a folder has its file name and no author. The fix is in the SDK's host; tried with it, both are shelved alike |
 | Made-up cover | A book without a cover gets one with its title | done: drawn from its title and author, in the colours of the look |
 | No doubles | The same file added again is the same book | done: by what is in the file, so a copy, a renamed and a moved file are one book |
 | Own copy | The app copied each file into its data folder | gone: files stay where they are, and folders can be added |

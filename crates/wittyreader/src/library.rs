@@ -890,4 +890,36 @@ mod tests {
         assert_eq!(key(Path::new("")), "cbf29ce484222325");
         assert_ne!(key(Path::new("/a")), key(Path::new("/b")));
     }
+
+    /// A book added by itself and one found in a folder are shelved alike: with what the book says of itself,
+    /// and with its cover. Needs the modules and invented books: `WITTYREADER_SHELF` is
+    /// `<modules>;<a book with a title and a cover>;<a folder with another and one that has no title>`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs modules and books: set WITTYREADER_SHELF"]
+    async fn a_single_file_and_a_folder_are_shelved_alike() {
+        let set = std::env::var("WITTYREADER_SHELF").expect("WITTYREADER_SHELF");
+        let [modules, one, folder] = set.split(';').collect::<Vec<_>>()[..] else { panic!("three paths") };
+        let data = std::env::temp_dir().join(format!("wittyreader-shelf-{}", std::process::id()));
+        let (library, _) = Library::start(Path::new(modules), &data).unwrap();
+        let added = library.add(&[PathBuf::from(one), PathBuf::from(folder)]).await;
+        assert!(added.refused.is_empty(), "{:?}", added.refused);
+        let mut books = Vec::new();
+        // The covers come a moment after the books.
+        for _ in 0..120 {
+            books = library.shelf().await.books;
+            if books.len() == 3 && books.iter().all(|b| !b.picture.is_empty()) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        let mut shown: Vec<(&str, &str, bool)> =
+            books.iter().map(|b| (b.title.as_str(), b.author.as_str(), !b.picture.is_empty())).collect();
+        shown.sort_unstable();
+        assert_eq!(
+            shown,
+            [("A drawn book", "A. Nobody", true), ("A second drawn book", "A. Nobody", true), ("untitled", "A. Nobody", true)]
+        );
+        library.stop().await;
+        drop(std::fs::remove_dir_all(data));
+    }
 }
