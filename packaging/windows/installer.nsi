@@ -73,8 +73,10 @@ Section
   ; The readers of an older version go first, so that none of its files stay behind.
   RMDir /r "$INSTDIR\modules"
   RMDir /r "$INSTDIR\credits"
+  RMDir /r "$INSTDIR\dictionaries"
   File /r "${DIST}\modules"
   File /r "${DIST}\credits"
+  File /r "${DIST}\dictionaries"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\icon.ico"
 
@@ -108,6 +110,7 @@ Section "Uninstall"
   Delete "$INSTDIR\icon.ico"
   RMDir /r "$INSTDIR\modules"
   RMDir /r "$INSTDIR\credits"
+  RMDir /r "$INSTDIR\dictionaries"
   Delete "$INSTDIR\LICENSE"
   Delete "$INSTDIR\NOTICE"
   Delete "$INSTDIR\Uninstall.exe"

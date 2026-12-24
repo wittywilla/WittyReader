@@ -11,7 +11,7 @@ trap 'rm -rf "$work"' EXIT
 app="$work/image/WittyReader.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$dist/wittyreader" "$app/Contents/MacOS/"
-cp -R "$dist/modules" "$dist/credits" "$dist/LICENSE" "$dist/NOTICE" packaging/icons/icon.icns "$app/Contents/Resources/"
+cp -R "$dist/modules" "$dist/credits" "$dist/dictionaries" "$dist/LICENSE" "$dist/NOTICE" packaging/icons/icon.icns "$app/Contents/Resources/"
 cp packaging/macos/Info.plist "$app/Contents/"
 version=$(cat "$dist/version")
 # Apple's versions are numbers alone.

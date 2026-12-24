@@ -18,6 +18,12 @@ It is built with WittyMediaSDK (AGPL-3.0-or-later, its window and drawing
 crates GPL-3.0), by the same authors. AGPL-3.0 and GPL-3.0
 are compatible (GPL-3.0 section 13), and the source of all of them is public.
 
+The English dictionary that comes with it is the Open English Wordnet 2026 (https://en-word.net), Copyright by the
+Open English Wordnet team, derived from Princeton WordNet (Copyright 2011 Princeton University), under the Creative
+Commons Attribution 4.0 International License (https://creativecommons.org/licenses/by/4.0/). It was converted to
+WittyReader's own file; dictionaries/NOTICE says what was changed and gives its notices in full. It is not under the
+GNU licence of the app.
+
 Every other part, with its version, its licence in full and where its source is,
 is listed in credits/CREDITS.md beside the app, in modules/<id>/CREDITS.md for
 each module, and in the app under Settings, About WittyReader.
