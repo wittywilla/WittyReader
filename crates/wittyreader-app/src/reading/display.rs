@@ -25,7 +25,7 @@ const PAPERS: [(&str, &str, Paper); 5] = [
     ("night", "Night", Paper::Night),
     ("black", "Black", Paper::Black),
 ];
-const LETTERS: [(&str, &str); 4] = [("serif", "Serif"), ("plain", "Plain"), ("narrow", "Narrow"), ("even", "Even")];
+const LETTERS: [(&str, &str); 5] = [("serif", "Serif"), ("plain", "Plain"), ("narrow", "Narrow"), ("even", "Even"), ("own", "Book's own")];
 /// How much a step of the light is.
 const STEP: f32 = 0.1;
 
@@ -108,7 +108,11 @@ impl Reading {
         group(d, &mut at, "Page colours", papers);
         if !pictures {
             let now = serde_json::to_value(self.letters).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-            let letters = LETTERS.iter().map(|(n, l)| (format!("letters/{n}"), *l, now == *n)).collect();
+            // The book's own are there to choose where it brings some. Another book is set as a printed one then.
+            let own = self.book.own_letters();
+            let offered = LETTERS.iter().filter(|(n, _)| own || *n != "own");
+            let letters =
+                offered.map(|(n, l)| (format!("letters/{n}"), *l, now == *n || (!own && now == "own" && *n == "serif"))).collect();
             group(d, &mut at, "Letters", letters);
         }
         for (name, part, value) in [("Brightness", "bright", self.light.brightness), ("Warmth", "warm", self.light.warmth)] {

@@ -174,7 +174,7 @@ impl Reading {
             self.read_on(now);
             self.page = now;
             let book = self.book.clone();
-            a.work.start(async move {
+            a.work.start_book(move || async move {
                 if let Err(p) = book.go(now as f64).await {
                     log::warn!("The place isn't kept: {}", crate::work::said(&p));
                 }

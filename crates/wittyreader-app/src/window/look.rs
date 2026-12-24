@@ -300,3 +300,84 @@ fn screens() {
     s.picture("library-after", &["computer"]);
     drop(std::fs::remove_dir_all(work));
 }
+
+/// Looks at books somebody has: their pages with pictures, wide and narrow, and their own letters where they
+/// bring some.
+///
+/// ```bash
+/// WITTYREADER_BOOKS="<modules>;<folder of EPUBs>;<pictures>" cargo test --bin wittyreader -- --ignored books
+/// ```
+#[test]
+#[ignore = "needs a folder of modules and of books"]
+fn books() {
+    let given = std::env::var("WITTYREADER_BOOKS").expect("WITTYREADER_BOOKS=<modules>;<books>;<pictures>");
+    let [modules, books, out]: [&str; 3] = given.split(';').collect::<Vec<_>>().try_into().expect("three folders");
+    let data = std::env::temp_dir().join(format!("wittyreader-books-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(out).unwrap();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(books).unwrap().flatten().map(|f| f.path()).collect();
+    files.sort();
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
+
+    let app = Window::new(PathBuf::from(modules), data.clone(), Waker::new(|| {}));
+    let mut s = Seen { app, text: Text::default(), out: out.into() };
+    s.until("the app starts", |a| a.library.is_some() && !a.trail.is_empty());
+    s.app.change(|k| k.welcomed = true, &mut Ask::default());
+    s.app.add(files.clone(), false, &mut Ask::default());
+    s.until("the books are in", |a| a.shelf.books.len() == files.len());
+    s.go(pages::LIBRARY);
+    s.picture("real-library", &["phone", "computer"]);
+
+    for (n, file) in files.iter().enumerate() {
+        let name = format!("real{n}");
+        s.open(file);
+        let book = s.app.reading.as_ref().expect("open").book().clone();
+        for size in ["computer", "phone"] {
+            let (_, w, h, _) = SIZES.into_iter().find(|(s, ..)| *s == size).expect("a size");
+            let (mut drawn, mut at) = (0, 0.0);
+            let mut seen: Vec<Vec<(u32, u32)>> = Vec::new();
+            // The first page, then pages with pictures: past the front matter, a tenth of a chapter at a time.
+            while at < book.len() as f64 && drawn < 4 {
+                runtime.block_on(book.go(at)).expect("a place");
+                let shown = |scene: &witty_scene::Scene| -> Vec<(u32, u32)> {
+                    let images = scene.nodes.iter().filter(|n| matches!(&n.paint, Paint::Image { .. }));
+                    images.map(|n| (n.rect.w as u32, n.rect.h as u32)).collect()
+                };
+                // A quick look first: reading the pictures of a page takes a moment.
+                let quick = s.app.scene(&viewport((w, h), false), None, &mut s.text);
+                if at == 0.0 || (!shown(&quick).is_empty() && !seen.contains(&shown(&quick))) {
+                    let pictures = shown(&s.scene((w, h), false));
+                    println!("{name} {size} at {at:.1}: pictures {pictures:?}");
+                    s.picture(&format!("{name}-{drawn}"), &[size]);
+                    seen.push(pictures);
+                    drawn += 1;
+                }
+                at = if at == 0.0 && book.len() > 3 { 3.0 } else { at + 0.1 };
+            }
+        }
+        println!("{name}: own letters {}", book.own_letters());
+        s.press("display");
+        assert_eq!(s.has((1280.0, 800.0), "letters/own"), book.own_letters(), "offered only where there are some");
+        s.press("panel-close");
+        if book.own_letters() {
+            runtime.block_on(book.go(0.0)).expect("a place");
+            s.picture(&format!("{name}-serif"), &["computer", "phone"]);
+            s.app.change(|k| k.books.letters = witty_app::Letters::Own, &mut Ask::default());
+            s.picture(&format!("{name}-own"), &["computer", "phone"]);
+            s.press("display");
+            s.picture(&format!("{name}-panel"), &["computer", "phone"]);
+            s.press("panel-close");
+            s.app.change(|k| k.books.letters = witty_app::Letters::Serif, &mut Ask::default());
+        }
+        s.press("close");
+    }
+    // The covers, once the modules have looked at the books.
+    s.go(pages::LIBRARY);
+    s.pump(200);
+    s.picture("real-library-after", &["phone", "computer"]);
+    for b in &s.app.shelf.books {
+        println!("cover of {}: {:?}", b.title, b.picture.chars().take(60).collect::<String>());
+    }
+    drop(std::fs::remove_dir_all(data));
+}

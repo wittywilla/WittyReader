@@ -498,21 +498,21 @@ impl Reading {
         self.since = Instant::now();
     }
 
-    fn go<F>(&mut self, work: &Work, how: impl FnOnce(Book) -> F)
+    fn go<F>(&mut self, work: &Work, how: impl FnOnce(Book) -> F + Send + 'static)
     where
-        F: Future<Output = Result<bool, Problem>> + Send + 'static,
+        F: Future<Output = Result<bool, Problem>>,
     {
         self.turning = true;
-        let going = how(self.book.clone());
-        work.start(async move { Done::Turned(going.await.map_err(|p| said(&p))) });
+        let book = self.book.clone();
+        work.start_book(move || async move { Done::Turned(how(book).await.map_err(|p| said(&p))) });
     }
 
-    fn mark<F>(&self, work: &Work, how: impl FnOnce(Book) -> F)
+    fn mark<F>(&self, work: &Work, how: impl FnOnce(Book) -> F + Send + 'static)
     where
-        F: Future<Output = Result<String, Problem>> + Send + 'static,
+        F: Future<Output = Result<String, Problem>>,
     {
-        let doing = how(self.book.clone());
-        work.start(async move { Done::Marked(doing.await.map_err(|p| said(&p))) });
+        let book = self.book.clone();
+        work.start_book(move || async move { Done::Marked(how(book).await.map_err(|p| said(&p))) });
     }
 
     /// The page was turned, or there was none to turn to.
@@ -572,16 +572,16 @@ impl Reading {
     // Reading aloud.
 
     /// Has a sentence looked for, marked and turned to. It arrives as [`Done::Sentence`].
-    fn seek_line<F>(&mut self, work: &Work, which: impl FnOnce(Book) -> F)
+    fn seek_line<F>(&mut self, work: &Work, which: impl FnOnce(Book) -> F + Send + 'static)
     where
-        F: Future<Output = Result<Option<Sentence>, Problem>> + Send + 'static,
+        F: Future<Output = Result<Option<Sentence>, Problem>>,
     {
         let n = voice::number();
         self.aloud = Some(Aloud { n, now: None, paused: false });
-        let (book, looking) = (self.book.clone(), which(self.book.clone()));
-        work.start(async move {
+        let book = self.book.clone();
+        work.start_book(move || async move {
             let found = async {
-                let found = looking.await?;
+                let found = which(book.clone()).await?;
                 book.unselect();
                 book.say(found.as_ref()).await?;
                 Ok(found)
@@ -595,7 +595,7 @@ impl Reading {
         if self.pictures() {
             return self.begin_pages(work);
         }
-        self.seek_line(work, |b| async move { b.sentence().await });
+        self.seek_line(work, move |b| async move { b.sentence().await });
         Asks::Hush
     }
 
@@ -615,7 +615,7 @@ impl Reading {
     fn end(&mut self, work: &Work) -> Asks {
         self.speaking = None;
         if self.aloud.take().is_some() && !self.pictures() {
-            self.mark(work, |b| async move { b.say(None).await.map(|()| String::new()) });
+            self.mark(work, move |b| async move { b.say(None).await.map(|()| String::new()) });
         }
         Asks::Hush
     }
@@ -842,7 +842,7 @@ impl Reading {
                         book.written(&stroke, &mut measure).map_err(|p| log::warn!("A line isn't kept: {}", said(&p))).ok()
                     };
                     if let Some(mark) = mark {
-                        self.mark(a.work, |b| async move { b.add_mark(&mark).await.map(|_| String::new()) });
+                        self.mark(a.work, move |b| async move { b.add_mark(&mark).await.map(|_| String::new()) });
                     }
                 }
                 Touch::Erase(points) => {
@@ -850,7 +850,7 @@ impl Reading {
                     let gone: Vec<i64> =
                         lines.iter().filter(|s| points.iter().any(|[x, y, _]| s.touches(*x, *y, NEAR))).map(|s| s.id).collect();
                     if !gone.is_empty() {
-                        self.mark(a.work, |b| async move {
+                        self.mark(a.work, move |b| async move {
                             for id in gone {
                                 b.remove_mark(id).await?;
                             }
@@ -1472,7 +1472,7 @@ impl Reading {
             if done && self.pictures() {
                 self.to_page(to as usize, work);
             } else if done {
-                self.go(work, |b| async move { b.go(to).await.map(|()| true) });
+                self.go(work, move |b| async move { b.go(to).await.map(|()| true) });
             }
             return;
         }
@@ -1577,12 +1577,12 @@ impl Reading {
                 if self.pictures() {
                     self.to_page(to as usize, work);
                 } else {
-                    self.go(work, |b| async move { b.go(to).await.map(|()| true) });
+                    self.go(work, move |b| async move { b.go(to).await.map(|()| true) });
                 }
             }
             Event::SetValue(field, to) if *field == id("seek") => {
                 let to = to.clamp(0.0, self.book.len() as f64 - 0.001);
-                self.go(work, |b| async move { b.go(to).await.map(|()| true) });
+                self.go(work, move |b| async move { b.go(to).await.map(|()| true) });
             }
             Event::Left => return Some(self.turn(back, work, look)),
             Event::Right => return Some(self.turn(on, work, look)),
@@ -1664,7 +1664,7 @@ impl Reading {
             "note-go" => {
                 if let Panel::Footnote { to, .. } = std::mem::replace(&mut self.panel, Panel::None) {
                     ask.focus(Self::page());
-                    self.go(work, |b| async move { b.follow(&to).await });
+                    self.go(work, move |b| async move { b.follow(&to).await });
                 }
             }
             "contents" => self.open(Panel::Contents),
@@ -1693,7 +1693,7 @@ impl Reading {
                             self.to_page(page, work);
                         }
                     } else {
-                        self.go(work, |b| async move { b.follow(&to).await });
+                        self.go(work, move |b| async move { b.follow(&to).await });
                     }
                 }
             }
@@ -1703,7 +1703,7 @@ impl Reading {
                     if self.pictures() {
                         self.to_page(hit.chapter, work);
                     } else {
-                        self.go(work, |b| async move { b.show(&hit).await.map(|()| true) });
+                        self.go(work, move |b| async move { b.show(&hit).await.map(|()| true) });
                     }
                 }
             }
@@ -1724,11 +1724,11 @@ impl Reading {
                         self.edit(mark);
                         ask.focus(id("note"));
                     }
-                    _ => self.mark(work, |b| async move { b.remove_mark(mark.id).await.map(|()| "It is gone.".into()) }),
+                    _ => self.mark(work, move |b| async move { b.remove_mark(mark.id).await.map(|()| "It is gone.".into()) }),
                 }
             }
             "bookmark" if self.book.keeps_marks() => {
-                self.mark(work, |b| async move {
+                self.mark(work, move |b| async move {
                     b.toggle_bookmark().await.map(|on| if on { "Bookmarked." } else { "The bookmark is gone." }.into())
                 });
             }
@@ -1757,10 +1757,10 @@ impl Reading {
             "colour" => {
                 let colour = which.to_owned();
                 if !self.pictures() {
-                    self.mark(work, |b| async move { b.highlight(&colour, "").await.map(|_| String::new()) });
+                    self.mark(work, move |b| async move { b.highlight(&colour, "").await.map(|_| String::new()) });
                 } else if let Some(mark) = self.picked_mark(&colour, "") {
                     self.unselect();
-                    self.mark(work, |b| async move { b.add_mark(&mark).await.map(|_| String::new()) });
+                    self.mark(work, move |b| async move { b.add_mark(&mark).await.map(|_| String::new()) });
                 }
             }
             "note-new" => {
@@ -1840,16 +1840,18 @@ impl Reading {
         let words = note.words.trim().to_owned();
         match note.of {
             Some(mark) if what == "note-delete" => {
-                self.mark(work, |b| async move { b.remove_mark(mark.id).await.map(|()| "It is gone.".into()) })
+                self.mark(work, move |b| async move { b.remove_mark(mark.id).await.map(|()| "It is gone.".into()) })
             }
-            Some(mark) => self.mark(work, |b| async move { b.change_mark(mark.id, &note.colour, &words).await.map(|()| "Saved.".into()) }),
+            Some(mark) => {
+                self.mark(work, move |b| async move { b.change_mark(mark.id, &note.colour, &words).await.map(|()| "Saved.".into()) })
+            }
             None if self.pictures() => {
                 if let Some(mark) = self.picked_mark(&note.colour, &words) {
                     self.unselect();
-                    self.mark(work, |b| async move { b.add_mark(&mark).await.map(|_| "Saved.".into()) });
+                    self.mark(work, move |b| async move { b.add_mark(&mark).await.map(|_| "Saved.".into()) });
                 }
             }
-            None => self.mark(work, |b| async move { b.highlight(&note.colour, &words).await.map(|_| "Saved.".into()) }),
+            None => self.mark(work, move |b| async move { b.highlight(&note.colour, &words).await.map(|_| "Saved.".into()) }),
         }
         Asks::Nothing
     }
@@ -1879,7 +1881,7 @@ impl Reading {
         if self.pictures() {
             self.to_page(mark.pos as usize, work);
         } else {
-            self.go(work, |b| async move { b.show_mark(&mark).await.map(|()| true) });
+            self.go(work, move |b| async move { b.show_mark(&mark).await.map(|()| true) });
         }
     }
 }

@@ -18,6 +18,8 @@ log = { version = "0.4", features = ["std"] }
 open = "5"
 rfd = "0.18"
 percent-encoding = "2"
+# Drawings in books, without text and without the pictures they name.
+resvg = { version = "0.51", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sys-locale = "0.3"

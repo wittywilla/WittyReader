@@ -186,11 +186,11 @@ impl Reading {
         self.turning = true;
         if let Some(second) = self.second.clone().filter(|_| self.two()) {
             let (book, both, look, text) = (self.book.clone(), self.paired && self.full, self.sheet_look(look), self.measuring.clone());
-            a.start(async move { Done::Turned(turn_two(book, second, to, both, look, text).await) });
+            a.start_book(move || async move { Done::Turned(turn_two(book, second, to, both, look, text).await) });
             return None;
         }
         let book = self.book.clone();
-        a.start(async move { Done::Turned(book.turn(to).await.map_err(|p| said(&p))) });
+        a.start_book(move || async move { Done::Turned(book.turn(to).await.map_err(|p| said(&p))) });
         None
     }
 
@@ -202,7 +202,7 @@ impl Reading {
         self.turning = true;
         let (book, text) = (self.book.clone(), self.measuring.clone());
         self.paired_for = Some((look.width, look.height, look.text_scale));
-        a.start(async move { Done::Paired(pair(book, second, look, text).await) });
+        a.start_book(move || async move { Done::Paired(pair(book, second, look, text).await) });
     }
 
     /// The pair of pages is there.
@@ -231,7 +231,7 @@ impl Reading {
         let here = self.spine.get(self.book.place().0 as usize);
         let path = if path.is_empty() { here.cloned().unwrap_or_default() } else { path.to_owned() };
         if anchor.is_empty() || path.is_empty() {
-            return self.go(work, |b| async move { b.follow(&to).await });
+            return self.go(work, move |b| async move { b.follow(&to).await });
         }
         let anchor = percent_encoding::percent_decode_str(anchor).decode_utf8_lossy().into_owned();
         let (reader, module, item) = (self.reader.clone(), self.module, self.item.clone());
@@ -248,7 +248,7 @@ impl Reading {
             Some(words) => {
                 (self.panel, self.bars) = (Panel::Footnote { to, words }, true);
             }
-            None => self.go(work, |b| async move { b.follow(&to).await }),
+            None => self.go(work, move |b| async move { b.follow(&to).await }),
         }
     }
 

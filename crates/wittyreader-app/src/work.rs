@@ -4,7 +4,7 @@
 //! What the app does beside its window: the modules are asked, files are read and pictures are made ready on
 //! other threads, and what comes of it wakes the window.
 
-use crate::artwork::{Decoded, decode, decode_in};
+use crate::artwork::{Decoded, decode, decode_in, decode_printed};
 use std::{
     path::PathBuf,
     sync::{
@@ -190,6 +190,13 @@ impl Work {
         self.runtime.spawn(async move { tell(what.await) });
     }
 
+    /// The same for what may open a chapter of a book. The SDK's futures for that can't be shown to the compiler
+    /// as ones that go from thread to thread, so each is made and run to its end on one thread of its own.
+    pub fn start_book<F: Future<Output = Done>>(&self, make: impl FnOnce() -> F + Send + 'static) {
+        let (tell, handle) = (self.teller(), self.runtime.handle().clone());
+        self.runtime.spawn_blocking(move || tell(handle.block_on(make())));
+    }
+
     /// What the voice tells when it said something.
     pub fn told(&self) -> crate::voice::Told {
         let tell = self.teller();
@@ -231,7 +238,10 @@ impl Work {
                 let (module, address) = if address.starts_with("data:") { (0, address.as_str()) } else { picture(&address)? };
                 let bytes = library.reader().modules().get(module)?.read(address).await;
                 let bytes = bytes.map_err(|p| log::warn!("A picture isn't there: {}", said(&p))).ok()?;
-                tokio::task::spawn_blocking(move || decode_in(&bytes, size, paper)).await.ok()?
+                // A chapter's pictures are asked for as its files are.
+                let printed = address.starts_with("/api/reader/") && address.contains("/chapter?");
+                let read = move || if printed { decode_printed(&bytes, size) } else { decode_in(&bytes, size, paper) };
+                tokio::task::spawn_blocking(read).await.ok()?
             };
             let picture = read.await;
             Done::Picture(url, picture)

@@ -893,8 +893,13 @@ impl Data<'_> {
         let BookStyle { letters, margins, lines } = kept.books;
         let chosen = |v: Value| v.as_str().unwrap_or_default().to_owned();
         let of = |all: [(&str, &str); 3]| all.iter().map(|(v, l)| option(v, l)).collect::<Vec<_>>();
-        let kinds =
-            vec![option("serif", "With serifs"), option("plain", "Plain"), option("narrow", "Narrow"), option("even", "Typewriter")];
+        let kinds = vec![
+            option("serif", "With serifs"),
+            option("plain", "Plain"),
+            option("narrow", "Narrow"),
+            option("even", "Typewriter"),
+            option("own", "The book's own, where it has some"),
+        ];
         vec![
             set("look", "Look", "How the pages and the menu are made", select(&kept.look, looks)),
             set("theme", "Theme", "The colours", select(&kept.theme, themes)),
