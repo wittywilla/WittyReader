@@ -497,7 +497,9 @@ impl Library {
             if opened.book.keeps_marks() {
                 for mark in identity::missing(&record, &opened.book.marks()) {
                     if let Err(p) = opened.book.add_mark(&mark).await {
+                        // The record stays as it is, so they are tried again the next time.
                         log::warn!("A note of a moved book can't be kept: {}", said(&p));
+                        return;
                     }
                 }
             }
@@ -787,8 +789,13 @@ impl Library {
             };
             marks.sort_by(|a, b| a.pos.total_cmp(&b.pos).then(a.id.cmp(&b.id)));
             self.remember(&b.file, *module, item, &marks);
-            let headings = self.print(&b.file).and_then(|(print, _)| identity::record(self.0.reader.data(), &print)).map(|r| r.headings);
-            let headings = headings.unwrap_or_default();
+            let record = self.print(&b.file).and_then(|(print, _)| identity::record(self.0.reader.data(), &print)).unwrap_or_default();
+            // A module that names the book by another id than before has none of them until it is opened again:
+            // they are shown as they were kept by what is in the file.
+            if marks.is_empty() && record.item != *item {
+                marks = record.marks;
+            }
+            let headings = record.headings;
             out.extend(marks.into_iter().map(|mark| Note {
                 key: b.key.clone(),
                 title: b.title.clone(),
