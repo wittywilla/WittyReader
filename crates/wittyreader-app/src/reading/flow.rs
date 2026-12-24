@@ -11,10 +11,7 @@ use witty_app::{Book, Look, Turn};
 use witty_page::{Measure, Space, still_scene};
 use witty_paint::Text;
 use witty_scene::{Paint, Rect, Scene};
-use wittyreader::{
-    arrange, chapter,
-    choices::Layout,
-};
+use wittyreader::{arrange, chapter, choices::Layout};
 
 /// The highest a chapter is laid out as one page to be scrolled.
 const TALL: f32 = 16_000.0;

@@ -26,6 +26,7 @@ use std::{
     time::Instant,
 };
 use witty_api::Problem;
+use witty_app::BookStyle;
 use witty_app::{Book, Hit, Look, Mark, Sentence, Stroke, Tool, Turn};
 use witty_page::Measure;
 use witty_paint::Text;
@@ -42,7 +43,6 @@ use wittyreader::{
     pages::COLOURS,
     reader::Opened,
 };
-use witty_app::BookStyle;
 
 /// The colours of pens.
 const INKS: [(&str, &str); 6] =
@@ -95,7 +95,10 @@ enum Panel {
     Note(Draft),
     Word,
     Display,
-    Footnote { to: String, words: String },
+    Footnote {
+        to: String,
+        words: String,
+    },
     /// What a narrow window has no room for above the page.
     More,
 }
@@ -189,6 +192,8 @@ pub struct Reading {
     area: Rect,
     zoom: f32,
     pan: (f32, f32),
+    /// How high the window was when the pages were last laid out.
+    high: f32,
     drag: Option<Drag>,
     touches: Vec<Touch>,
     force: Option<f32>,
@@ -319,6 +324,7 @@ impl Reading {
             area: Rect::default(),
             zoom: 1.0,
             pan: (0.0, 0.0),
+            high: 0.0,
             drag: None,
             touches: Vec::new(),
             force: None,
@@ -451,6 +457,12 @@ impl Reading {
     /// Its pages are pictures, not words that are laid out.
     pub fn pictures(&self) -> bool {
         !self.book.takes_selections()
+    }
+
+    /// The page that shows, and where the words of it are in the window, for the screens that are driven.
+    #[cfg(test)]
+    pub(crate) fn seen(&self) -> (usize, Vec<(f32, f32)>) {
+        (self.page, self.word_places())
     }
 
     fn page() -> NodeId {
@@ -900,11 +912,12 @@ impl Reading {
         self.handle(a, text);
 
         let mut scene = Scene::new(self.book.title(), v.size, &a.skin.window);
-        scene.push(&format!("{READ}/ground"), Rect::new(0.0, 0.0, w, h), None, Paint::Box {
-            fill: Fill::Solid(self.ground(a)),
-            radius: 0.0,
-            border: None,
-        });
+        scene.push(
+            &format!("{READ}/ground"),
+            Rect::new(0.0, 0.0, w, h),
+            None,
+            Paint::Box { fill: Fill::Solid(self.ground(a)), radius: 0.0, border: None },
+        );
         let stops = if self.pictures() {
             self.pages(&mut scene, a);
             Vec::new()
@@ -1170,9 +1183,9 @@ impl Reading {
         let mut all: Vec<(String, String, How, Option<Rgba>)> = Vec::new();
         if self.book.keeps_marks() {
             all.extend(
-                COLOURS
-                    .iter()
-                    .map(|(name, label, hex)| (format!("colour/{name}"), self.called_colour(name, label), How::default(), Rgba::parse(hex))),
+                COLOURS.iter().map(|(name, label, hex)| {
+                    (format!("colour/{name}"), self.called_colour(name, label), How::default(), Rgba::parse(hex))
+                }),
             );
             all.push(("note-new".into(), "Add a note".into(), How::default(), None));
         }

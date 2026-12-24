@@ -75,15 +75,18 @@ impl Reading {
         let room = (self.area.w * self.zoom, self.area.h * self.zoom);
         let pages = self.book.len();
         let aspect = |p: usize| self.aspect(a, p);
-        // Where the top of a strip is, as a page and how far down it: it stays there in a window of another size.
+        // What is read in a strip is a third down the window, as `arrange::at` has it: that stays there in a
+        // window of another size. The very top stays the very top.
         let top = -self.pan.1;
-        let held = self.arranged.leaves.iter().rev().find(|l| l.y <= top).or(self.arranged.leaves.first());
-        let held = held.filter(|_| self.layout() == Layout::Scroll).map(|l| (l.page, (top - l.y) / l.h.max(1.0)));
+        let line = top + self.high / 3.0;
+        let held = self.arranged.leaves.iter().rev().find(|l| l.y <= line).or(self.arranged.leaves.first());
+        let held = held.filter(|_| self.layout() == Layout::Scroll).map(|l| (l.page, (line - l.y) / l.h.max(1.0)));
         let before = self.arranged.size;
         self.arranged = match self.layout() {
             Layout::Scroll => arrange::strip(self.how.fit, pages, room, aspect),
             layout => arrange::pages(layout, self.how.fit, self.page, pages, room, self.from_right(), aspect),
         };
+        let resized = std::mem::replace(&mut self.high, self.area.h) != self.area.h;
         if std::mem::take(&mut self.jump) {
             let top = self.arranged.leaves.iter().find(|l| l.page == self.page).map_or(0.0, |l| l.y);
             self.pan = match self.layout() {
@@ -94,11 +97,11 @@ impl Reading {
             if self.from_right() {
                 self.pan.0 = self.area.w - self.arranged.size.0;
             }
-        } else if before != self.arranged.size
+        } else if (resized || before != self.arranged.size)
             && let Some((page, down)) = held
             && let Some(l) = self.arranged.leaves.iter().find(|l| l.page == page)
         {
-            self.pan.1 = -(l.y + down * l.h);
+            self.pan.1 = if top > 0.5 { self.area.h / 3.0 - (l.y + down * l.h) } else { 0.0 };
         }
         self.hold_pictures();
     }
@@ -223,9 +226,10 @@ impl Reading {
         let (l, x, y) = self.on_page(x, y)?;
         let mut marks = self.book.marks();
         marks.sort_by_key(|m| std::cmp::Reverse(m.id));
-        marks.into_iter().filter(|m| m.kind == "highlight").find(|m| {
-            boxes(m).iter().any(|[p, bx, by, w, h]| *p as usize == l.page && x >= *bx && x <= bx + w && y >= *by && y <= by + h)
-        })
+        marks
+            .into_iter()
+            .filter(|m| m.kind == "highlight")
+            .find(|m| boxes(m).iter().any(|[p, bx, by, w, h]| *p as usize == l.page && x >= *bx && x <= bx + w && y >= *by && y <= by + h))
     }
 
     /// Turns a page of pictures. A strip is scrolled by most of a screen.
@@ -277,9 +281,7 @@ impl Reading {
     /// Whether a pull by this much turns the page: it was mostly sideways, far enough, and nothing moved with it.
     pub(super) fn pulled(&self, dx: f32, dy: f32) -> Option<Turn> {
         let fits = self.arranged.size.0 <= self.area.w + 0.5;
-        (fits && dx.abs() > 60.0_f32.max(STILL) && dx.abs() > dy.abs()).then(|| {
-            if (dx < 0.0) != self.from_right() { Turn::Next } else { Turn::Back }
-        })
+        (fits && dx.abs() > 60.0_f32.max(STILL) && dx.abs() > dy.abs())
+            .then(|| if (dx < 0.0) != self.from_right() { Turn::Next } else { Turn::Back })
     }
-
 }

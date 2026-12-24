@@ -5,7 +5,7 @@
 //! folder of modules and made-up books, so it runs only when asked:
 //!
 //! ```bash
-//! WITTYREADER_LOOK="<modules>:<made-up books>:<pictures>" cargo test --bin wittyreader -- --ignored screens
+//! WITTYREADER_LOOK="<modules>;<made-up books>;<pictures>" cargo test --bin wittyreader -- --ignored screens
 //! ```
 //!
 //! It opens no window, makes no sound and reaches no server. It also renames a book and looks whether what was
@@ -100,22 +100,43 @@ impl Seen {
         self.scene((1280.0, 800.0), false);
     }
 
+    fn seen(&self) -> (usize, Vec<(f32, f32)>) {
+        self.app.reading.as_ref().map(|b| b.seen()).unwrap_or_default()
+    }
+
+    /// Whether a part of the open book's screen is there at a size.
+    fn has(&mut self, size: (f32, f32), part: &str) -> bool {
+        let id = parts::id(part);
+        self.scene(size, false).nodes.iter().any(|n| n.id == id)
+    }
+
     /// Waits for a book to have so many marks: they are kept beside what else the machine does.
     fn marked(&mut self, count: usize, what: &str) {
         self.until(what, |a| a.reading.as_ref().is_some_and(|b| b.book().marks().len() == count));
     }
 }
 
+/// Makes a folder that leads to another one.
+fn link(to: &std::path::Path, at: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).expect("a link");
+    // A junction needs no rights of an administrator.
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(at).arg(to).output().expect("mklink").status.success());
+}
+
 #[test]
 #[ignore = "needs a folder of modules and made-up books"]
 fn screens() {
-    let given = std::env::var("WITTYREADER_LOOK").expect("WITTYREADER_LOOK=<modules>:<books>:<pictures>");
-    let [modules, books, out]: [&str; 3] = given.split(':').collect::<Vec<_>>().try_into().expect("three folders");
+    let given = std::env::var("WITTYREADER_LOOK").expect("WITTYREADER_LOOK=<modules>;<books>;<pictures>");
+    let [modules, books, out]: [&str; 3] = given.split(';').collect::<Vec<_>>().try_into().expect("three folders");
     let work = std::env::temp_dir().join(format!("wittyreader-look-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
-    let (data, shelf) = (work.join("data"), work.join("books"));
+    // The books are reached by a link, as a folder of a person's often is: the modules name what it leads to.
+    let (data, real, shelf) = (work.join("data"), work.join("real"), work.join("books"));
     std::fs::create_dir_all(&data).unwrap();
-    std::fs::create_dir_all(&shelf).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    link(&real, &shelf);
     std::fs::create_dir_all(out).unwrap();
     let files: Vec<PathBuf> = ["made-up.epub", "made-up.pdf", "made-up.cbz"]
         .iter()
@@ -141,13 +162,25 @@ fn screens() {
             s.pump(1);
         }
     }
-    assert_eq!(s.app.shelf.books.len(), 3, "the books are in");
+    let there: Vec<&str> = s.app.shelf.books.iter().map(|b| b.title.as_str()).collect();
+    assert_eq!(there.len(), 3, "the books are in: {there:?}");
     s.go(pages::LIBRARY);
+    assert!(s.app.shelf.books.iter().all(|b| b.from.is_some()), "a linked path and what it leads to are one");
     s.picture("library", &[]);
 
     // A book of words: its layouts, its colours, a note, a footnote.
     s.open(&files[0]);
     s.picture("epub", &[]);
+    // A phone has no room for every button: the others are behind "More", and all of them can be reached.
+    assert!(!s.has((390.0, 844.0), "display") && s.has((390.0, 844.0), "more"), "a phone has More");
+    s.press("more");
+    for part in ["notes", "bookmark", "draw", "display"] {
+        assert!(s.has((390.0, 844.0), part), "{part} is in More");
+    }
+    s.picture("epub-more", &["phone"]);
+    s.press("display");
+    assert!(s.has((390.0, 844.0), "layout/scroll"), "Display opens from More");
+    s.press("panel-close");
     s.press("link/0");
     s.pump(15);
     s.picture("epub-footnote", &["phone", "computer"]);
@@ -195,7 +228,46 @@ fn screens() {
     s.press("fit/width");
     s.press("paper/theme");
     s.press("panel-close");
+    // The place in a strip stays when the window gets another size.
+    s.press("next");
+    s.press("next");
+    s.press("next");
+    let at = s.seen().0;
+    assert!(at > 0, "the strip was scrolled to a later page");
+    for (w, h) in [(390.0, 844.0), (834.0, 1194.0), (1920.0, 1080.0), (1280.0, 800.0)] {
+        s.scene((w, h), false);
+        assert_eq!(s.seen().0, at, "the page stays at {w} by {h}");
+    }
     s.picture("pdf-scroll", &["phone", "computer"]);
+    // Words of a PDF page: pulled over, they are chosen and highlighted.
+    s.press("display");
+    s.press("layout/one");
+    s.press("fit/page");
+    s.press("panel-close");
+    // A module and an SDK that don't agree on how words are given leave the pictures without them: that is said
+    // here, and the rest is looked at all the same.
+    let book = s.app.reading.as_ref().expect("open").book().clone();
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
+    match runtime.block_on(book.words(s.seen().0)) {
+        Err(e) => println!("NOT PROVEN: the words of a PDF page: {}", e.detail),
+        Ok(_) => {
+            s.until("the words of the page come", |a| a.reading.as_ref().is_some_and(|b| !b.seen().1.is_empty()));
+            s.scene((1280.0, 800.0), false);
+            let words = s.seen().1;
+            let (from, to) = (words[0], words[words.len().min(3) - 1]);
+            let page = parts::id("page");
+            s.app.grabbed(page, from.0, from.1, false, &mut Ask::default());
+            s.app.grabbed(page, to.0, to.1, false, &mut Ask::default());
+            s.app.grabbed(page, to.0, to.1, true, &mut Ask::default());
+            s.scene((1280.0, 800.0), false);
+            s.picture("pdf-chosen", &["phone", "computer"]);
+            s.scene((1280.0, 800.0), false);
+            let before = s.app.reading.as_ref().map_or(0, |b| b.book().marks().len());
+            s.press("colour/yellow");
+            s.marked(before + 1, "the highlight is kept");
+            s.picture("pdf-highlighted", &["computer"]);
+        }
+    }
     s.press("close");
     s.open(&files[2]);
     s.press("display");

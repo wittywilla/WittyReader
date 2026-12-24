@@ -120,6 +120,14 @@ impl Reading {
         Some((self.area.x + self.pan.0 + l.x, self.area.y + self.pan.1 + l.y, l.w / w))
     }
 
+    /// The middle of every word of the page that shows, in the window.
+    #[cfg(test)]
+    pub(super) fn word_places(&self) -> Vec<(f32, f32)> {
+        let Some((x, y, scale)) = self.page_at(self.page) else { return Vec::new() };
+        let middle = |w: &Word| (x + (w.at.x + w.at.w / 2.0) * scale, y + (w.at.y + w.at.h / 2.0) * scale);
+        self.page_words(self.page).iter().map(middle).collect()
+    }
+
     /// The words that are chosen: on a picture of a page, or in words that are laid out.
     pub(super) fn selected(&self) -> Option<String> {
         if self.pictures() { self.picked_text() } else { self.book.selected() }
@@ -202,7 +210,8 @@ impl Reading {
             let (from, to) = *sentences(self.page_words(page)).get(n)?;
             Some((page, from, to, [255, 159, 10, 80]))
         });
-        for (name, (page, from, to, [r, g, b, a])) in [("chosen", chosen), ("said", spoken)].into_iter().filter_map(|(n, v)| Some((n, v?))) {
+        for (name, (page, from, to, [r, g, b, a])) in [("chosen", chosen), ("said", spoken)].into_iter().filter_map(|(n, v)| Some((n, v?)))
+        {
             let (Some((x, y, scale)), Some(words)) = (self.page_at(page), self.page_words(page).get(from..to)) else { continue };
             for (n, l) in lines(words).into_iter().enumerate() {
                 let at = Rect::new(x + l.0 * scale, y + l.1 * scale, (l.2 - l.0) * scale, (l.3 - l.1) * scale);

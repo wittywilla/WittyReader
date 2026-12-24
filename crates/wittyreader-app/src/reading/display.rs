@@ -9,10 +9,15 @@ use crate::parts::{Draw, How as Looks};
 use witty_scene::{Fill, Paint, Rect, Rgba, Role, Scene};
 use wittyreader::choices::{self, Fit, Layout, Paper, Side};
 
-const LAYOUTS: [(&str, &str, Layout); 4] =
-    [("auto", "Automatic", Layout::Auto), ("one", "One page", Layout::One), ("two", "Two pages", Layout::Two), ("scroll", "Scrolling", Layout::Scroll)];
+const LAYOUTS: [(&str, &str, Layout); 4] = [
+    ("auto", "Automatic", Layout::Auto),
+    ("one", "One page", Layout::One),
+    ("two", "Two pages", Layout::Two),
+    ("scroll", "Scrolling", Layout::Scroll),
+];
 const FITS: [(&str, &str, Fit); 3] = [("page", "Whole page", Fit::Page), ("width", "Width", Fit::Width), ("height", "Height", Fit::Height)];
-const SIDES: [(&str, &str, Side); 3] = [("book", "As the book says", Side::Book), ("left", "Left to right", Side::Left), ("right", "Right to left", Side::Right)];
+const SIDES: [(&str, &str, Side); 3] =
+    [("book", "As the book says", Side::Book), ("left", "Left to right", Side::Left), ("right", "Right to left", Side::Right)];
 const PAPERS: [(&str, &str, Paper); 5] = [
     ("theme", "Like the app", Paper::Theme),
     ("white", "White", Paper::White),
@@ -58,7 +63,12 @@ impl Reading {
     /// The light over the page: it lies on the pages only, never on what is around them.
     pub(super) fn veil(&self, scene: &mut Scene, over: Rect) {
         for (n, [r, g, b, a]) in self.light.veils().into_iter().enumerate() {
-            scene.push(&format!("read/veil/{n}"), over, None, Paint::Box { fill: Fill::Solid(Rgba([r, g, b, a])), radius: 0.0, border: None });
+            scene.push(
+                &format!("read/veil/{n}"),
+                over,
+                None,
+                Paint::Box { fill: Fill::Solid(Rgba([r, g, b, a])), radius: 0.0, border: None },
+            );
         }
     }
 

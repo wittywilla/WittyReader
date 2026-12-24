@@ -67,7 +67,11 @@ impl History {
         let change = if back { self.done.pop() } else { self.undone.pop() }?;
         self.replaying = true;
         let out = if back { Change { came: change.went.clone(), went: change.came.clone() } } else { change.clone() };
-        if back { self.undone.push(change) } else { self.done.push(change) }
+        if back {
+            self.undone.push(change)
+        } else {
+            self.done.push(change)
+        }
         Some(out)
     }
 }
