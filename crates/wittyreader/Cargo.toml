@@ -23,7 +23,15 @@ witty-screens.workspace = true
 
 [dev-dependencies]
 crc32fast = "1"
+# For the tool that makes the dictionary from its release.
+sha2 = "0.11"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 witty-screens-text.workspace = true
 
 [lints]
 workspace = true
+
+# The tool that makes the app's dictionary: its tests run with the others.
+[[example]]
+name = "dictionary"
+test = true

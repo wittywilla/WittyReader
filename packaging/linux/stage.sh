@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 id=com.wittywilla.wittyreader
 rm -rf "$out"
 mkdir -p "$out/app" "$out/share/applications" "$out/share/metainfo" "$out/share/mime/packages"
-cp -R "$dist"/{wittyreader,modules,credits,LICENSE,NOTICE} "$out/app/"
+cp -R "$dist"/{wittyreader,modules,credits,dictionaries,LICENSE,NOTICE} "$out/app/"
 cp packaging/linux/$id.desktop "$out/share/applications/"
 cp packaging/linux/$id.metainfo.xml "$out/share/metainfo/"
 cp packaging/linux/$id.xml "$out/share/mime/packages/"

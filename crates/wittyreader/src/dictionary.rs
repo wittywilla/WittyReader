@@ -6,11 +6,12 @@
 //! file that has the word is read, when it is looked up; nothing stays in memory after it.
 //!
 //! A file begins with [`MAGIC`] and the length of its [`Head`], which is JSON. Then come the words, in the order of
-//! their keys, in blocks that are deflated one by one: a block is a JSON record on each line. At the end is a
-//! deflated list of the blocks (the first key, where it is, how long), and in the last sixteen bytes where that
-//! list is and how long. [`write`] makes one, and [`wordnet`] reads the words of an Open English Wordnet.
+//! their keys, in blocks that are compressed one by one (zlib, which has a checksum): a block is a JSON record on
+//! each line. At the end is a compressed list of the blocks (the first key, where it is, how long), and in the last
+//! sixteen bytes where that list is and how long. [`write`] makes one, and [`wordnet`] reads the words of an Open
+//! English Wordnet. The English one that comes with the app is in `dictionaries`, with where it is from.
 
-use miniz_oxide::{deflate::compress_to_vec, inflate::decompress_to_vec_with_limit};
+use miniz_oxide::{deflate::compress_to_vec_zlib, inflate::decompress_to_vec_zlib_with_limit};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -27,12 +28,14 @@ pub const MAGIC: &[u8; 8] = b"WITTYDIC";
 pub const ENDING: &str = "wittydict";
 /// The version of the format.
 const FORMAT: u32 = 1;
-/// How many bytes of records a block has, before it is deflated.
-const BLOCK: usize = 32 << 10;
+/// How many bytes of records a block has, before it is compressed. A look-up reads one or two of them.
+const BLOCK: usize = 64 << 10;
 /// The most that is taken from a file at once, so that a broken one can't fill the memory.
 const MOST: usize = 16 << 20;
 /// The most words that are looked up together: longer than that isn't a word or a saying.
 const LONGEST: usize = 6;
+/// The most letters they have together.
+const LETTERS: usize = 100;
 /// The most entries a look-up gives.
 const ENTRIES: usize = 8;
 
@@ -54,9 +57,9 @@ pub struct Head {
     pub source: String,
     /// Its licence and notices in full.
     pub notice: String,
-    /// The endings words take in this language, and what the base form has in their place. The words that change in
-    /// another way are in the dictionary itself.
-    pub endings: Vec<(String, String)>,
+    /// The endings words take in this language, what the base form has in their place, and the word classes that
+    /// take it, with spaces between them. The words that change in another way are in the dictionary itself.
+    pub endings: Vec<(String, String, String)>,
     /// A letter that is doubled before an ending is single in the base form, as in English.
     pub doubles: bool,
 }
@@ -151,6 +154,12 @@ impl Book {
         if head.format != FORMAT || head.language.is_empty() {
             return Err(wrong("it is made for another version of the app"));
         }
+        // The list of blocks ends where the last sixteen bytes begin: a file that was cut short doesn't.
+        let (at, list) = Self::end(&mut file)?;
+        let long = file.metadata().map_err(wrong)?.len();
+        if at.checked_add(list).and_then(|n| n.checked_add(16)) != Some(long) {
+            return Err(wrong("it is damaged"));
+        }
         Ok(Self { file: path.to_owned(), head })
     }
 
@@ -158,36 +167,47 @@ impl Book {
         let long = usize::try_from(long).ok().filter(|l| *l <= MOST).ok_or_else(|| wrong("it is damaged"))?;
         let mut bytes = vec![0; long];
         file.seek(SeekFrom::Start(at)).and_then(|_| file.read_exact(&mut bytes)).map_err(wrong)?;
-        decompress_to_vec_with_limit(&bytes, MOST).map_err(|_| wrong("it is damaged"))
+        decompress_to_vec_zlib_with_limit(&bytes, MOST).map_err(|_| wrong("it is damaged"))
+    }
+
+    /// Where the list of blocks is, and how long.
+    fn end(file: &mut File) -> Result<(u64, u64), String> {
+        let mut end = [0; 16];
+        file.seek(SeekFrom::End(-16)).and_then(|_| file.read_exact(&mut end)).map_err(wrong)?;
+        Ok((number(&end[..8]), number(&end[8..])))
     }
 
     /// Has a dictionary open for a look-up.
     fn open(&self) -> Result<Open, String> {
         let mut file = File::open(&self.file).map_err(wrong)?;
-        let mut end = [0; 16];
-        file.seek(SeekFrom::End(-16)).and_then(|_| file.read_exact(&mut end)).map_err(wrong)?;
-        let list = Self::part(&mut file, number(&end[..8]), number(&end[8..]))?;
+        let (at, long) = Self::end(&mut file)?;
+        let list = Self::part(&mut file, at, long)?;
         Ok(Open { file, blocks: serde_json::from_slice(&list).map_err(wrong)?, last: None })
     }
 
-    /// The keys a word may have, the one it is written with first.
-    fn bases(&self, key: &str) -> Vec<String> {
-        let mut out = vec![key.to_owned()];
-        let mut add = |k: String| {
-            if k.chars().count() > 1 && !out.contains(&k) {
-                out.push(k);
+    /// The keys a word may have, the one it is written with first, each with the word classes that make such a
+    /// form of it. The one as it is written has none: every class counts.
+    fn bases(&self, key: &str) -> Vec<(String, String)> {
+        let mut out = vec![(key.to_owned(), String::new())];
+        let mut add = |k: String, classes: &str| {
+            if k.chars().count() < 2 || k == key {
+                return;
+            }
+            match out.iter_mut().find(|(o, _)| *o == k) {
+                Some((_, all)) => *all = format!("{all} {classes}"),
+                None => out.push((k, classes.to_owned())),
             }
         };
-        for (ending, base) in &self.head.endings {
+        for (ending, base, classes) in &self.head.endings {
             // Only what a word ends in changes: a saying is looked up as it is.
             let Some(stem) = key.strip_suffix(ending.as_str()).filter(|s| !s.is_empty() && !key.contains(' ')) else { continue };
-            add(format!("{stem}{base}"));
+            add(format!("{stem}{base}"), classes);
             let mut back = stem.chars().rev();
             if let (true, Some(a), Some(b)) = (self.head.doubles && base.is_empty(), back.next(), back.next())
                 && a == b
                 && !"aeiou".contains(a)
             {
-                add(stem[..stem.len() - a.len_utf8()].to_owned());
+                add(stem[..stem.len() - a.len_utf8()].to_owned(), classes);
             }
         }
         out
@@ -203,11 +223,23 @@ impl Book {
                 }
             }
         };
-        for k in self.bases(&key(word)) {
-            let Some(record) = open.record(&k)? else { continue };
-            add(record.words);
-            for of in record.form_of {
-                add(open.record(&of)?.map(|r| r.words).unwrap_or_default());
+        let written = word.trim_matches(|c: char| !c.is_alphanumeric());
+        for (k, classes) in self.bases(&key(word)) {
+            let Some(mut record) = open.record(&k)? else { continue };
+            if classes.is_empty() {
+                // As it is written first, then in small letters.
+                record.words.sort_by_cached_key(|w| (w.word != written, w.word != w.word.to_lowercase()));
+                add(record.words);
+                for of in record.form_of {
+                    add(open.record(&of)?.map(|r| r.words).unwrap_or_default());
+                }
+            } else {
+                // Only what can end like that: the `er` of `water` doesn't make it more of some noun.
+                for w in &mut record.words {
+                    w.meanings.retain(|m| classes.split(' ').any(|c| c == m.class));
+                }
+                record.words.retain(|w| !w.meanings.is_empty());
+                add(record.words);
             }
         }
         Ok(out)
@@ -276,7 +308,7 @@ impl Dictionaries {
         if key(words).is_empty() {
             return Err("Mark a word in the book, or type one.".into());
         }
-        if words.split_whitespace().count() > LONGEST {
+        if words.split_whitespace().count() > LONGEST || words.chars().count() > LETTERS {
             return Err("That is more than a word or a saying. Mark fewer words.".into());
         }
         let language = crate::library::language(language);
@@ -320,7 +352,7 @@ pub fn write(mut head: Head, words: Vec<Word>, to: &Path) -> Result<(), String> 
     let (mut block, mut first) = (Vec::new(), String::new());
     let mut close = |block: &mut Vec<u8>, first: &str, out: &mut Vec<u8>| {
         if !block.is_empty() {
-            let small = compress_to_vec(block, 9);
+            let small = compress_to_vec_zlib(block, 9);
             blocks.push((first.to_owned(), out.len() as u64, small.len() as u64));
             out.extend(small);
             block.clear();
@@ -338,7 +370,7 @@ pub fn write(mut head: Head, words: Vec<Word>, to: &Path) -> Result<(), String> 
         }
     }
     close(&mut block, &first, &mut out);
-    let list = compress_to_vec(&json(serde_json::to_vec(&blocks))?, 9);
+    let list = compress_to_vec_zlib(&json(serde_json::to_vec(&blocks))?, 9);
     let at = out.len() as u64;
     out.extend(&list);
     out.extend(at.to_le_bytes());
@@ -346,31 +378,31 @@ pub fn write(mut head: Head, words: Vec<Word>, to: &Path) -> Result<(), String> 
     File::create(to).and_then(|mut f| f.write_all(&out).and_then(|()| f.sync_all())).map_err(failed)
 }
 
-/// How English words end, and what their base form has there.
-pub fn english() -> Vec<(String, String)> {
-    const ENDINGS: [(&str, &str); 20] = [
-        ("'s", ""),
-        ("s'", "s"),
-        ("ies", "y"),
-        ("ves", "f"),
-        ("ves", "fe"),
-        ("es", ""),
-        ("s", ""),
-        ("men", "man"),
-        ("ied", "y"),
-        ("ed", ""),
-        ("ed", "e"),
-        ("ying", "ie"),
-        ("ing", ""),
-        ("ing", "e"),
-        ("ier", "y"),
-        ("er", ""),
-        ("er", "e"),
-        ("iest", "y"),
-        ("est", ""),
-        ("est", "e"),
+/// How English words end, what their base form has there, and which words end like that.
+pub fn english() -> Vec<(String, String, String)> {
+    const ENDINGS: [(&str, &str, &str); 20] = [
+        ("'s", "", "noun"),
+        ("s'", "s", "noun"),
+        ("ies", "y", "noun verb"),
+        ("ves", "f", "noun verb"),
+        ("ves", "fe", "noun verb"),
+        ("es", "", "noun verb"),
+        ("s", "", "noun verb"),
+        ("men", "man", "noun"),
+        ("ied", "y", "verb"),
+        ("ed", "", "verb"),
+        ("ed", "e", "verb"),
+        ("ying", "ie", "verb"),
+        ("ing", "", "verb"),
+        ("ing", "e", "verb"),
+        ("ier", "y", "adjective adverb"),
+        ("er", "", "adjective adverb"),
+        ("er", "e", "adjective adverb"),
+        ("iest", "y", "adjective adverb"),
+        ("est", "", "adjective adverb"),
+        ("est", "e", "adjective adverb"),
     ];
-    ENDINGS.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect()
+    ENDINGS.iter().map(|(a, b, c)| ((*a).to_owned(), (*b).to_owned(), (*c).to_owned())).collect()
 }
 
 /// Texts of a list, each of them a string or an object with a `text`.
@@ -379,31 +411,29 @@ fn texts(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(one).filter(|t| !t.is_empty()).collect()
 }
 
-/// Reads the words of an Open English Wordnet from its JSON files: `entries-*.json` have the words, by lemma and
-/// word class, with the `synset` of each `sense`; every other file has synsets, by id, with a `definition`,
-/// an `example` and the `members` that mean the same.
-pub fn wordnet(folder: &Path) -> Result<Vec<Word>, String> {
-    let bad = |f: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", f.display());
+/// Reads the words of an Open English Wordnet from its JSON files, each with its name: `entries-*.json` have the
+/// words, by lemma and word class, with the `synset` of each `sense`; every other file has synsets, by id, with a
+/// `definition`, an `example` and the `members` that mean the same.
+pub fn wordnet(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Result<Vec<Word>, String> {
     let (mut entries, mut synsets): (Vec<Value>, HashMap<String, Value>) = (Vec::new(), HashMap::new());
-    let mut files: Vec<PathBuf> = std::fs::read_dir(folder).map_err(|e| bad(folder, &e))?.flatten().map(|f| f.path()).collect();
-    files.retain(|f| f.extension().is_some_and(|e| e == "json"));
-    files.sort();
-    for f in files {
-        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    for (name, bytes) in files {
         if name.starts_with("frames") {
             continue;
         }
-        let read: Value = serde_json::from_slice(&std::fs::read(&f).map_err(|e| bad(&f, &e))?).map_err(|e| bad(&f, &e))?;
+        let read: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{name}: {e}"))?;
         match read {
             v if name.starts_with("entries") => entries.push(v),
             Value::Object(all) => synsets.extend(all),
-            _ => return Err(bad(&f, &"it isn't a file of synsets")),
+            _ => return Err(format!("{name} isn't a file of synsets")),
         }
     }
     let mut out = Vec::new();
     for (lemma, classes) in entries.iter().filter_map(Value::as_object).flatten() {
         let mut word = Word { word: lemma.clone(), ..Word::default() };
-        for (class, of) in classes.as_object().into_iter().flatten() {
+        let mut classes: Vec<_> = classes.as_object().into_iter().flatten().collect();
+        // Things first, then what is done, then how they are.
+        classes.sort_by_key(|(class, _)| "nvasr".find(|c| class.starts_with(c)));
+        for (class, of) in classes {
             // A second word of the same class is `n-2`.
             let class = match class.chars().next() {
                 Some('n') => "noun",
@@ -428,7 +458,7 @@ pub fn wordnet(folder: &Path) -> Result<Vec<Word>, String> {
         word.meanings.retain(|m| !m.text.is_empty());
         out.push(word);
     }
-    if out.is_empty() { Err(format!("There are no words in {}", folder.display())) } else { Ok(out) }
+    if out.is_empty() { Err("There are no words in these files.".into()) } else { Ok(out) }
 }
 
 #[cfg(test)]
@@ -485,10 +515,9 @@ mod tests {
             "3-v": {"partOfSpeech": "v", "definition": ["to jump in a made-up way"], "members": ["blick", "dap"]},
             "4-s": {"partOfSpeech": "s", "definition": ["made up and shiny"], "members": ["blick"]},
         });
-        std::fs::write(f.0.join("entries-a.json"), entries.to_string()).unwrap();
-        std::fs::write(f.0.join("noun.animal.json"), synsets.to_string()).unwrap();
-        std::fs::write(f.0.join("frames.json"), "{}").unwrap();
-        write(head(), wordnet(&f.0).unwrap(), &f.0.join("en.wittydict")).unwrap();
+        let files = [("entries-a.json", entries), ("noun.animal.json", synsets), ("frames.json", json!([]))];
+        let files = files.map(|(name, v)| (name.to_owned(), v.to_string().into_bytes()));
+        write(head(), wordnet(files).unwrap(), &f.0.join("en.wittydict")).unwrap();
         Dictionaries::of(std::slice::from_ref(&f.0))
     }
 
@@ -497,7 +526,8 @@ mod tests {
         let f = Folder::new("words");
         let all = made(&f);
         let words = |w: &str| all.look("en-GB", w).map(|f| f.words.into_iter().map(|w| w.word).collect::<Vec<_>>()).unwrap_or_default();
-        assert_eq!(words("wug"), ["Wug", "wug"]);
+        assert_eq!(words("wug"), ["wug", "Wug"]);
+        assert_eq!(words("Wug."), ["Wug", "wug"]);
         for (written, base) in [
             ("“Florps,”", "florp"),
             ("florp’s", "florp"),
@@ -508,9 +538,13 @@ mod tests {
         ] {
             assert_eq!(words(written), [base], "{written}");
         }
-        let found = all.look("en", "blicks").unwrap();
-        assert_eq!(found.words[0].meanings.iter().map(|m| m.class.as_str()).collect::<Vec<_>>(), ["adjective", "verb"]);
-        assert_eq!(found.words[0].meanings[1].same, ["dap"]);
+        let found = all.look("en", "blick").unwrap();
+        assert_eq!(found.words[0].meanings.iter().map(|m| m.class.as_str()).collect::<Vec<_>>(), ["verb", "adjective"]);
+        assert_eq!(found.words[0].meanings[0].same, ["dap"]);
+        // An ending only leads to the classes that take it.
+        assert_eq!(all.look("en", "blicks").unwrap().words[0].meanings.len(), 1);
+        assert_eq!(all.look("en", "blicker").unwrap().words[0].meanings[0].class, "adjective");
+        assert!(all.look("en", "florper").is_err());
         assert_eq!(all.look("en", "florp").unwrap().words[0].meanings[0].examples, ["two of them sang", "it flew"]);
         assert_eq!(found.from, "Made up 1, CC-BY-4.0");
     }
@@ -524,6 +558,13 @@ mod tests {
         assert!(why("en", "zzz").contains("isn't in the English dictionary"));
         assert!(why("en", " … ").contains("Mark a word"));
         assert!(why("en", "one two three four five six seven").contains("fewer words"));
+        assert!(why("en", &"a".repeat(5000)).contains("fewer words"));
+        for odd in ["", "   ", "’’’", "\u{0}\u{7}", "🙂🙂", "--", "\u{ad}"] {
+            assert!(why("en", odd).contains("Mark a word"), "{odd:?}");
+        }
+        for odd in ["s", "ing", "'s", "ß", "İI", "a\u{0}b", "12345", "éééed"] {
+            assert!(why("en", odd).contains("isn't in the English dictionary"), "{odd:?}");
+        }
         assert!(Dictionaries::default().look("en", "wug").is_err());
     }
 
@@ -544,6 +585,47 @@ mod tests {
             assert_eq!(b.look(&format!("thing{n:04}")).unwrap()[0].meanings, [meaning(n)]);
         }
         assert!(b.look("aaa").unwrap().is_empty() && b.look("zzz").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_damaged_file_is_refused() {
+        let f = Folder::new("damaged");
+        made(&f);
+        let file = f.0.join("en.wittydict");
+        let good = std::fs::read(&file).unwrap();
+        let head = 12 + number(&good[8..12]) as usize;
+        let list = number(&good[good.len() - 16..good.len() - 8]) as usize;
+        let folder = std::slice::from_ref(&f.0);
+        // Cut short, or with something after it: it isn't taken at all.
+        for bad in [good[..good.len() - 1].to_vec(), good[..head].to_vec(), [good.as_slice(), b"x"].concat()] {
+            std::fs::write(&file, bad).unwrap();
+            assert!(Dictionaries::of(folder).credits().is_empty());
+        }
+        // A changed byte in the words or in the list of them is noticed when a word is looked up.
+        for at in [head + 8, list - 1, list + 4] {
+            let mut bad = good.clone();
+            bad[at] ^= 0x55;
+            std::fs::write(&file, bad).unwrap();
+            let why = Dictionaries::of(folder).look("en", "wug").unwrap_err();
+            assert!(why.contains("can't be read"), "{at}: {why}");
+        }
+    }
+
+    /// The one that comes with the app.
+    #[test]
+    fn the_english_dictionary_of_the_app_answers() {
+        let all = Dictionaries::of(&[Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dictionaries")]);
+        let credit = &all.credits()[0];
+        assert_eq!((credit.name.as_str(), credit.version.as_str(), credit.license.as_str()), ("Open English Wordnet", "2026", "CC-BY-4.0"));
+        assert!(credit.text.contains("Princeton University"));
+        for (written, base) in
+            [("house", "house"), ("Houses,", "house"), ("went", "go"), ("mice", "mouse"), ("running", "run"), ("bigger", "big")]
+        {
+            let found = all.look("en", written).unwrap();
+            assert!(found.words.iter().any(|w| w.word == base && !w.meanings.is_empty()), "{written}: {:?}", found.words.len());
+        }
+        assert_eq!(all.look("en", "water").unwrap().words[0].word, "water");
+        assert!(all.look("en", "qqzzxxv").is_err());
     }
 
     #[test]

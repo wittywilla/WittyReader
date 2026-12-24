@@ -3,6 +3,7 @@
 #   <output>/wittyreader[.exe]   the program
 #   <output>/modules/<id>/       each reader, built for this system, with its credits
 #   <output>/credits/            what the app itself is made with, and the licences
+#   <output>/dictionaries/       the English dictionary, with its notice
 # It needs Rust, Node.js 26, git and unzip, and nothing on the computer the app is for. packaging/modules.txt says which readers.
 # MODULES=<folder> takes their code from there (a folder WittyPDF and so on) instead of fetching it.
 set -euo pipefail
@@ -18,8 +19,9 @@ target=${CARGO_TARGET_DIR:-$root/target}
 exe=; [ "${OS:-}" != Windows_NT ] || exe=.exe
 
 cargo build --locked --release -p wittyreader-app
-rm -rf "${out:?}/modules" "${out:?}/credits"
-mkdir -p "$out/modules"
+rm -rf "${out:?}/modules" "${out:?}/credits" "${out:?}/dictionaries"
+mkdir -p "$out/modules" "$out/dictionaries"
+cp dictionaries/en.wittydict dictionaries/NOTICE "$out/dictionaries/"
 cp "$target/release/wittyreader$exe" "$out/"
 cargo run --locked --release -p wittyreader-app --example credits -- "$out/credits"
 

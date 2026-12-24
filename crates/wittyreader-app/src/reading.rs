@@ -443,11 +443,20 @@ impl Reading {
         if words.is_empty() { Asks::Nothing } else { Asks::Mean(words, self.book.language()) }
     }
 
-    /// What a word means. What was asked before it is let go.
-    pub fn meant(&mut self, words: String, how: Result<Found, String>) {
-        if self.panel == Panel::Word && words == self.word.trim() {
-            self.meant = Some((words, how));
+    /// What a word means. What was asked before it is let go. The answer is what a screen reader hears of it: why
+    /// there is none is on the screen as a state, which it says by itself.
+    pub fn meant(&mut self, words: String, how: Result<Found, String>) -> Option<String> {
+        if self.panel != Panel::Word || words != self.word.trim() {
+            return None;
         }
+        let said = how.as_ref().ok().and_then(|found| {
+            let (word, meaning) = found.words.first().and_then(|w| Some((w, w.meanings.first()?)))?;
+            let all: usize = found.words.iter().map(|w| w.meanings.len()).sum();
+            let more = if all > 1 { format!(" {all} meanings in the dictionary panel.") } else { String::new() };
+            Some(format!("{}, {}: {}.{more}", word.word, meaning.class, meaning.text.trim_end_matches('.')))
+        });
+        self.meant = Some((words, how));
+        said
     }
 
     /// The meanings, under the field of the panel.

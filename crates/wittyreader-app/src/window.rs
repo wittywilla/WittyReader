@@ -924,8 +924,8 @@ impl Window {
                 }
             }
             Done::Meant(words, how) => {
-                if let Some(book) = &mut self.reading {
-                    book.meant(words, how);
+                if let Some(said) = self.reading.as_mut().and_then(|book| book.meant(words, how)) {
+                    ask.announce(said);
                 }
             }
             Done::Marked(how) => {

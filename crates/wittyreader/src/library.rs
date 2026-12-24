@@ -291,6 +291,8 @@ impl Library {
         let mut credits = credits(modules);
         credits.extend(dictionaries.credits());
         credits.sort_by_cached_key(|e| (e.name.to_lowercase(), e.version.clone()));
+        // A packed app lists its dictionaries in its own credits too.
+        credits.dedup();
         let credits = Arc::new(credits);
         Ok((
             Self(Arc::new(Inside {
