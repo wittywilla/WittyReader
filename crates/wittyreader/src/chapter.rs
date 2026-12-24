@@ -47,10 +47,9 @@ fn attribute<'t>(tag: &'t Tag, name: &str) -> Option<&'t str> {
 }
 
 fn noteish(tag: &Tag) -> bool {
-    ["type", "role", "class"]
-        .iter()
-        .filter_map(|n| attribute(tag, n))
-        .any(|v| v.split_ascii_whitespace().any(|w| w.to_ascii_lowercase().contains("footnote") || w.to_ascii_lowercase().contains("endnote")))
+    ["type", "role", "class"].iter().filter_map(|n| attribute(tag, n)).any(|v| {
+        v.split_ascii_whitespace().any(|w| w.to_ascii_lowercase().contains("footnote") || w.to_ascii_lowercase().contains("endnote"))
+    })
 }
 
 impl Read {

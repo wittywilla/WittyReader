@@ -51,9 +51,9 @@ impl Prints {
         if !self.changed {
             return;
         }
-        let written = serde_json::to_vec(&self.known).map_err(|e| e.to_string()).and_then(|b| {
-            witty_app::paths::write(&data.join("prints.json"), &b).map_err(|e| e.to_string())
-        });
+        let written = serde_json::to_vec(&self.known)
+            .map_err(|e| e.to_string())
+            .and_then(|b| witty_app::paths::write(&data.join("prints.json"), &b).map_err(|e| e.to_string()));
         match written {
             Ok(()) => self.changed = false,
             Err(e) => log::warn!("The prints of files can't be kept: {e}"),

@@ -90,7 +90,15 @@ fn fitted(aspect: f32, room: (f32, f32), fit: Fit) -> (f32, f32) {
 
 /// Lays out one page, or the two of a spread. `aspect` says a page's width over its height, and
 /// `right_to_left` puts the first page of a pair on the right.
-pub fn pages(layout: Layout, fit: Fit, page: usize, total: usize, room: (f32, f32), right_to_left: bool, aspect: impl Fn(usize) -> f32) -> Arranged {
+pub fn pages(
+    layout: Layout,
+    fit: Fit,
+    page: usize,
+    total: usize,
+    room: (f32, f32),
+    right_to_left: bool,
+    aspect: impl Fn(usize) -> f32,
+) -> Arranged {
     if total == 0 {
         return Arranged::default();
     }

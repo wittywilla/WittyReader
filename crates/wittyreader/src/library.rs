@@ -250,9 +250,7 @@ fn format(file: &Path) -> &'static str {
 /// A path the one way the app writes it: a folder that is reached by a link is named as what it leads to, the
 /// same as the modules name it. A file that is gone keeps its name in the folder it was in.
 fn whole(path: &Path) -> PathBuf {
-    let there = std::fs::canonicalize(path).ok().or_else(|| {
-        Some(std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?))
-    });
+    let there = std::fs::canonicalize(path).ok().or_else(|| Some(std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?)));
     match there {
         // Windows names it with a prefix that not every program reads.
         Some(p) => match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")).filter(|s| s.as_bytes().get(1) == Some(&b':')) {
@@ -503,7 +501,10 @@ impl Library {
                     }
                 }
             }
-            if record.place > 0.0 && opened.book.place().0 <= 0.0 && let Err(p) = opened.book.go(record.place).await {
+            if record.place > 0.0
+                && opened.book.place().0 <= 0.0
+                && let Err(p) = opened.book.go(record.place).await
+            {
                 log::warn!("The place in a moved book can't be found: {}", said(&p));
             }
         }

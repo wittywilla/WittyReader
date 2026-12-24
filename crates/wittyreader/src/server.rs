@@ -662,7 +662,9 @@ impl Library {
         }
         if asked {
             wrong.extend(away.iter().map(|name| {
-                format!("{name} can't be reached. Check that it is on and that this device has a network. Copies that are here can be read.")
+                format!(
+                    "{name} can't be reached. Check that it is on and that this device has a network. Copies that are here can be read."
+                )
             }));
         }
         if !wrong.is_empty() {
@@ -679,6 +681,7 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use witty_app::Look;
 
     fn at(at: u64, done: bool) -> Reached {
         Reached { at, done }
@@ -720,6 +723,116 @@ mod tests {
         assert!(library.drop_copies("a").is_empty());
         assert!(!copies[0].file.exists() && copies[1].file.exists());
         assert_eq!(library.kept().copies, copies[1..]);
-        std::fs::remove_dir_all(data).expect("tidied");
+        // Windows holds a running module's files a while longer: what stays is in the temporary folder.
+        drop(std::fs::remove_dir_all(data));
+    }
+
+    /// Against a server of its own that has some books. Whoever runs it approves the code it prints, and stops
+    /// the server when it says so.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a running server: WITTYREADER_SERVER, and WITTYREADER_MODULES"]
+    async fn a_real_server_is_connected_read_from_and_left() {
+        use std::io::Write as _;
+        let modules = std::env::var("WITTYREADER_MODULES").expect("WITTYREADER_MODULES=<folder>");
+        let address = std::env::var("WITTYREADER_SERVER").expect("WITTYREADER_SERVER=<address>");
+        let data = std::env::temp_dir().join(format!("wittyreader-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (library, _) = Library::start(Path::new(&modules), &data).expect("the modules start");
+        let say = |words: String| {
+            println!("{words}");
+            std::io::stdout().flush().expect("told");
+        };
+
+        library.far_find(&address).await;
+        assert!(matches!(library.far().step, Step::Found(_)), "not found: {}", library.far().problem);
+        let me = library.clone();
+        let pairing = tokio::spawn(async move { me.far_pair().await });
+        let mut shown = None;
+        for n in 0.. {
+            match library.far().step {
+                Step::In(_) => break,
+                Step::Code(_, p) if shown.as_ref() != Some(&(p.code.clone(), p.pin.clone())) => {
+                    say(format!("CODE {} {}", p.code, p.pin.as_deref().unwrap_or("-")));
+                    shown = Some((p.code.clone(), p.pin.clone()));
+                }
+                _ => {}
+            }
+            assert!(n < 600, "never signed in: {}", library.far().problem);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        pairing.await.expect("pairing ends");
+        say(format!("signed in; {}", library.far().problem));
+
+        let mut ids = Vec::new();
+        for kind in ["book", "comic"] {
+            for n in 0.. {
+                library.far_look(kind, "").await;
+                if !library.far().books.is_empty() || n > 60 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            let far = library.far();
+            say(format!("{kind}: {} listed of {}; {}", far.books.len(), far.total, far.problem));
+            ids.extend(far.books.iter().take(2).map(|b| b.id.clone()));
+        }
+        assert!(ids.len() >= 2, "books are listed");
+
+        let mut files = Vec::new();
+        for id in &ids {
+            match library.far_get(id).await {
+                Ok(file) => {
+                    assert!(file.starts_with(library.reader().data().join("server")) && file.is_file());
+                    say(format!("here: {}", file.extension().unwrap_or_default().to_string_lossy()));
+                    files.push((id.clone(), file));
+                }
+                Err(e) => panic!("a book can't be brought: {e}"),
+            }
+        }
+        let server = library.server().expect("signed in");
+        let copy = |id: &str| library.kept().copies.into_iter().find(|c| c.id == id).expect("a copy");
+
+        // Read here: the server is told.
+        let (id, file) = files[0].clone();
+        let look = Look { width: 900.0, height: 700.0, text_scale: 1.0, locale: "en".into(), ..Look::default() };
+        let opened = library.open(&file, &look).await.expect("a copy opens");
+        let to = (opened.book.len() as f64 - 1.0).min(1.0);
+        opened.book.go(to).await.expect("a place");
+        library.reached(&file, &opened.book);
+        library.change(|_| {}).expect("kept");
+        let here = copy(&id);
+        library.far_sync(true).await.expect("in step");
+        let there = server.reached(&id).await.expect("the server's place");
+        say(format!("read here to {}, the server has {}", here.at, there.at));
+        assert_eq!(there.at, here.at);
+
+        // Read there: it comes back.
+        let further = Reached { at: here.at + 1000, done: false };
+        server.reach(&id, further).await.expect("the server takes a place");
+        let kept = server.reached(&id).await.expect("the server's place");
+        library.far_sync(true).await.expect("in step");
+        say(format!("read there to {}, here is {}", kept.at, copy(&id).at));
+        assert_eq!((copy(&id).at, copy(&id).moved), (kept.at, true));
+        let opened = library.open(&file, &look).await.expect("a copy opens again");
+        say(format!("opens at {:?}", opened.book.place()));
+        assert!((opened.book.place().0 - kept.at as f64 / 1000.0).abs() < 1.0);
+
+        let (gone, its_file) = files[1].clone();
+        library.drop_copy(&gone).expect("deleted");
+        assert!(!its_file.exists() && !library.kept().copies.iter().any(|c| c.id == gone));
+
+        say("STOP".into());
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        let away = library.far_sync(true).await;
+        say(format!("with the server away: {away:?}"));
+        assert!(away.is_err_and(|e| e.contains("can't be reached")));
+        assert!(library.far_sync(false).await.is_ok(), "nothing is said when nobody asked");
+        assert!(library.open(&file, &look).await.is_ok(), "a copy is read without the server");
+        let left = library.far_leave().await;
+        say(format!("left: {left:?}"));
+        assert!(library.kept().copies.is_empty() && files.iter().all(|(_, f)| !f.exists()));
+        assert_eq!(library.far().step, Step::Out);
+        // Windows holds a running module's files a while longer: what stays is in the temporary folder.
+        drop(std::fs::remove_dir_all(data));
     }
 }
