@@ -1,6 +1,6 @@
 # The modules that come with the app: ID, repository and commit. packaging/build.sh builds them.
 # Raise a commit here to bring a newer one. WittyInk is no module of the app's: the readers' pages are built with the one
 # their package.json names, and the app has its own page of every note.
-wittyebook https://github.com/wittywilla/WittyEbook 5867a6a38171682a105f0bd0c17fb8c81e289a9f
+wittyebook https://github.com/wittywilla/WittyEbook 8d633a2fe4837b401be8c9c9b294725c97f28749
 wittypdf https://github.com/wittywilla/WittyPDF 7d9bfecd1cb18e6d6ea3f50598ad440aecc8efcb
-wittycomics https://github.com/wittywilla/WittyComics 6f07659c8d63109381a56b4110b669f6e303cb3e
+wittycomics https://github.com/wittywilla/WittyComics 2adbf89e653d520643b8028e687e6b718decd498

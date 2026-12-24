@@ -75,7 +75,7 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | Links | Only web and mail links leave the app | done |
 | Private | Nothing is uploaded unless a server is connected, and it works with no network | done |
 | Connect to a server | Reads the books of a WittyMediaServer the person adds | done: by a code, with copies to read away from it and the place kept on both sides. Notes aren't sent to it. Tried on Windows against a real server: sign-in, lists, copies, place both ways, server away, sign-out |
-| Installers | Windows setup, macOS disk image and ZIP, deb, rpm and AppImage | part: scripts for Windows setup, macOS disk image, deb, rpm, Arch and a tar.gz in place of the AppImage; none has been built |
+| Installers | Windows setup, macOS disk image and ZIP, deb, rpm and AppImage | part: scripts for Windows setup, macOS disk image, deb, rpm, Arch and a tar.gz in place of the AppImage; no installer has been built. build.sh has run on Windows, except building the readers' pages |
 | File associations | Offers to open EPUB, PDF and CBZ, and takes over nothing | done |
 | Uninstallers | Ask whether to delete the books and notes too | done |
 | On the web | The app as a web page that works offline | gone: the server's own pages read books in a browser |
