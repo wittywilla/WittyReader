@@ -21,7 +21,7 @@ It's a standalone app for Windows, macOS and Linux, not a server module. It's pa
 - **Highlights and notes** in books, with quotes you can copy with their source, and a **pen** with pressure in books and PDFs.
 
 - **Read aloud** in your system's own voices, a sentence at a time, at your speed.
-- **Look up a word** on your device. No dictionary comes with the app yet.
+- **Look up a word** on your device. An English dictionary comes with the app.
 
 **Your own server**
 
@@ -81,7 +81,7 @@ How it is put together:
 - `crates/wittyreader` is all of it but the window: the library, the notes, the app's pages and the modules, through `witty-app` of [WittyMediaSDK](https://github.com/wittywilla/WittyMediaSDK).
 - `crates/wittyreader-app` is the window, on WittyMediaSDK's `witty-shell` and `witty-page`.
 - `cargo run -p wittyreader --example proof -- <folder of modules> <an empty folder>` opens a made-up book, PDF and comic with no window, and checks that each opens again where it was left.
-- `cargo run --release -p wittyreader --example dictionary -- <folder> <notice> <version> en.wittydict` makes a dictionary of an Open English Wordnet (JSON) you have. The app reads those in `dictionaries`, beside its modules or in its own folder.
+- `dictionaries/en.wittydict` is the English dictionary, made from the release `dictionaries/SOURCE` names: `cargo run --release -p wittyreader --example dictionary -- <its zip>`. The app reads every `.wittydict` in `dictionaries`, beside its modules or in its own folder.
 - `WITTYREADER_MODULES` names another folder of modules, and `WITTY_APP_DATA` another folder for what the app keeps.
 
 ## Releasing
@@ -90,7 +90,7 @@ Raise `version` in `Cargo.toml`, then run the *Release* workflow (`tag.yml`) wit
 
 ## Licence
 
-GNU GPL v3.0 or later: see [LICENSE](LICENSE) and [NOTICE](NOTICE). If you redistribute it or build on it, please keep the NOTICE attribution. The reader modules that come with it are under the GNU AGPL v3.0 or later. Every other part is listed in the app and beside it, with its licence.
+GNU GPL v3.0 or later: see [LICENSE](LICENSE) and [NOTICE](NOTICE). If you redistribute it or build on it, please keep the NOTICE attribution. The reader modules that come with it are under the GNU AGPL v3.0 or later. The English dictionary is the [Open English Wordnet](https://en-word.net) 2026, by the Open English Wordnet team, derived from Princeton WordNet, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), converted to the app's own file. Every other part is listed in the app and beside it, with its licence.
 
 ## Legal
 

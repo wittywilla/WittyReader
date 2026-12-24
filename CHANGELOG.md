@@ -15,10 +15,10 @@ What changed in WittyReader, newest first. What changed before it had a reposito
 - **Reading aloud** in the voices of your own device, a sentence at a time, with the sentence marked. The app sends nothing anywhere for it.
 - **Your own server:** connect a WittyMediaServer with a code, read its books, and keep copies for when you are away. Your place is
   kept on both sides. The sign-in is in your system's store for secrets.
-- **Look up a word** in a dictionary on your device, by its base form too. The app doesn't come with a dictionary yet.
+- **Look up a word** on your device, by its base form too. An English dictionary comes with the app: the
+  [Open English Wordnet](https://en-word.net) 2026, under CC BY 4.0.
 - **Every part's licence** can be read in About WittyReader.
-- **Gone:** the web app, as a server's own pages read books in a browser. **Not there yet:** a dictionary's words, and
-  highlights and reading aloud in PDFs.
+- **Gone:** the web app, as a server's own pages read books in a browser. **Not there yet:** highlights and reading aloud in PDFs.
 - The library of the older app isn't taken over: add your files again. Its notes can't be brought in.
 
 ## 0.2.0 (not released yet)

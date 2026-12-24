@@ -22,7 +22,7 @@
 
 ## Looking up a word
 
-Mark a word and press **Look up**, or Ctrl+E to type one. The app looks on your device only, also for the base form of the word. It doesn't come with a dictionary yet, and says so for the book's language.
+Mark a word and press **Look up**, or Ctrl+E to type one. The app looks on your device only, also for the base form of the word. An English dictionary comes with it: the [Open English Wordnet](https://en-word.net), under CC BY 4.0. For a book in another language it says that there is no dictionary.
 
 ## Letters and margins
 
