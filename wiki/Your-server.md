@@ -10,6 +10,10 @@ With a [WittyMediaServer](https://github.com/wittywilla/WittyMediaServer) of you
 
 Over the internet the address has to start with `https`.
 
+## More than one server
+
+Press **Add another server** under *This server* and connect it the same way, up to eight. **Use …** changes to another one. Copies of every server stay readable and are renewed.
+
 ## Reading
 
 Choose a book and press **Read**. It is brought to your device first, and opens. **Keep for later** only brings it. A book that is here can be read without the server, until the day its page says; the app renews it whenever the server can be reached.
@@ -18,4 +22,6 @@ Where you are in a book is the same here and at the server. If you read on in bo
 
 ## Stopping
 
-**Delete the copy** on a book's page takes it off your device. **Sign out** deletes every copy and ends the sign-in. Your notes stay in both cases.
+**Delete the copy** on a book's page takes it off your device. **Sign out** deletes that server's copies and ends its sign-in.
+
+If a server can't be reached, copies that are here still open. Pressing the line that renews them says which server didn't answer. Your notes stay in both cases.

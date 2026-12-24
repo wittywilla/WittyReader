@@ -10,6 +10,12 @@ What changed in WittyReader, newest first. What changed before it had a reposito
 - **Your files stay where they are.** The app no longer copies them. Add files, or a **folder** it keeps looking through.
 - **The reader modules of the server read your books**, the very same programs, with your notes kept in the same form.
 - **Zoom** in PDFs and comics, and a **text size** for books.
+- **Reading choices:** one page, two or scrolling; page colours, brightness and warmth; fit and reading side for PDFs and comics;
+  footnotes over the page; time left.
+- **A renamed or moved book keeps your place and notes.** It is known by what is in the file.
+- **Notes** say their chapter or page, are exported as filtered or per book (Markdown or a backup file), colours can be given a
+  meaning, and marks can be undone and redone.
+- **Several servers**, up to eight, and plain words when one can't be reached.
 - **A backup of every note in one file**, which brings them back on another device to the same books, never twice.
 - **Letters, margins and space between lines** are set once, for books of every kind. A book without a cover gets a drawn one.
 - **Reading aloud** in the voices of your own device, a sentence at a time, with the sentence marked. The app sends nothing anywhere for it.

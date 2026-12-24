@@ -17,7 +17,9 @@ It's a standalone app for Windows, macOS and Linux, not a server module. It's pa
 **Reading**
 
 - **Books (EPUB)** with [WittyEbook](https://github.com/wittywilla/WittyEbook), **PDFs** with [WittyPDF](https://github.com/wittywilla/WittyPDF), and **comics (CBZ)** with [WittyComics](https://github.com/wittywilla/WittyComics). They open where you left them.
-- **Contents, search, bookmarks, and a zoom** or text size.
+- **Contents, search, bookmarks, footnotes over the page, and a zoom** or text size.
+- **One page, two, or scrolling**; page colours, brightness and warmth; how PDFs and comics fit and which side they are read from.
+- **Time left**, from your own reading pace.
 - **Highlights and notes** in books, with quotes you can copy with their source, and a **pen** with pressure in books and PDFs.
 
 - **Read aloud** in your system's own voices, a sentence at a time, at your speed.
@@ -45,13 +47,15 @@ What the older app could do, and what this one can so far, is in [the parity lis
 
 | Key | What it does |
 |---|---|
+| Space | The next page |
 | ← → | The other page, on the side the arrow points to |
 | Page Up, Page Down, Home, End | Back, on, to the start, to the end |
 | Ctrl+O | Add files |
 | Ctrl+F | Search in the book |
 | Ctrl+D | Bookmark the page |
+| Ctrl+K | Display: layout, page colours, light |
 | Ctrl+T | Contents |
-| Ctrl+Z | Take back the last line you drew |
+| Ctrl+Z, Ctrl+Y | Undo, redo (marks and drawings) |
 | Ctrl+C | Copy the words you selected |
 | Ctrl+E | Look up the word you selected |
 | Ctrl+L | Read aloud, or stop |
@@ -59,6 +63,8 @@ What the older app could do, and what this one can so far, is in [the parity lis
 | Ctrl++, Ctrl+−, Ctrl+0 | Larger, smaller, as usual |
 | Ctrl+, | Settings |
 | Esc | Back: closes what is open, then the book |
+
+The foot of an open book names the keys, remote buttons or controller buttons of what you are using. A controller's shoulder buttons turn pages.
 
 On a Mac, Command does what Ctrl does.
 

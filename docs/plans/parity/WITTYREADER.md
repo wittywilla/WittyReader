@@ -20,7 +20,7 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | A book's page | Read or continue, export its notes, remove it, and its notes below | done |
 | Covers and titles | From the file: EPUB metadata, a PDF's first page, ComicInfo.xml | module |
 | Made-up cover | A book without a cover gets one with its title | done: drawn from its title and author, in the colours of the look |
-| No doubles | The same file added again is the same book | done: by its place on the device |
+| No doubles | The same file added again is the same book | done: by what is in the file, so a copy, a renamed and a moved file are one book |
 | Own copy | The app copied each file into its data folder | gone: files stay where they are, and folders can be added |
 | Empty library | Says how to begin | done |
 
@@ -34,7 +34,7 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | Where you stopped | Every book opens where it was left | done |
 | Contents | Jump to a chapter or a page | done |
 | Search in a book | Finds words and goes to them | done |
-| Highlights and notes | In colours, with words of your own | part: books. PDFs have none until the module says where its words are |
+| Highlights and notes | In colours, with words of your own | part: books. PDFs have none until the SDK and WittyPDF give the words of a page |
 | Bookmarks | Mark a page and go back to it | done |
 | Pen | Drawing on a page, with pressure | part: books and PDFs. Comics have none until the module says how large its pages are |
 | Citations | Copy a quote with where it is from | done |
@@ -52,7 +52,7 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | Every note | One page of the notes of every book | done |
 | Filters | By book, type and colour, or only with a written note | done |
 | Search | In quotes, notes and titles | done |
-| Export | As Markdown, or a backup to import again | done |
+| Export | As Markdown, or a backup to import again | done: by chapter or page, what is filtered or one book |
 | Import | Adds notes from another device to the same books, never twice | done |
 
 ## How it looks
@@ -88,3 +88,12 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | Text size | The words of books, from 60 to 250 % | done |
 | Zoom | PDFs and comics up to six times, by fingers, wheel or keys | done |
 | Licences | Every part the app is made with, and its licence, in About | done |
+| Layouts | One page, two, or scrolling | done |
+| Page colours | Like the app, white, sepia, night, black, with brightness and warmth | done: a comic's art keeps its colours |
+| Fit and side | A PDF or comic by page, width or height, from either side | done |
+| Footnotes | Shown over the page | done: books |
+| Time left | From the person's own reading pace | done |
+| Undo and redo | Of bookmarks, highlights, notes and drawings, while the book is open | done |
+| A moved book | Keeps its place and notes | done |
+| Several servers | Up to eight | done: tried against no real server |
+| The book's own letters | A book's fonts | to do: the SDK leaves a book's fonts out |
