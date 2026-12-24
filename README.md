@@ -76,7 +76,7 @@ You need [Rust](https://rustup.rs), git, unzip, and [Node.js](https://nodejs.org
 packaging/build.sh out
 ```
 
-It builds the app and its readers into `out/`, which runs from there. [packaging/modules.txt](packaging/modules.txt) says which version of each reader comes with it. Then, for an installer:
+It builds the app and its readers into `out/`, which runs from there. [packaging/modules.txt](packaging/modules.txt) says which version of each reader comes with it. Then, for an installer: `out/wittyreader --check` says whether it starts, without opening a window.
 
 - **macOS:** `packaging/macos/bundle.sh out dist`
 - **Linux:** `packaging/linux/package.sh out dist`, with [nfpm](https://nfpm.goreleaser.com)
