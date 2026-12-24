@@ -15,6 +15,7 @@ What changed in WittyReader, newest first. What changed before it had a reposito
 - **A renamed or moved book keeps your place and notes.** It is known by what is in the file.
 - **Notes** say their chapter or page, are exported as filtered or per book (Markdown or a backup file), colours can be given a
   meaning, and marks can be undone and redone.
+- **A book's own look:** its pictures and drawings show in the text, and where it brings fonts you can read it in them.
 - **PDFs:** the app can highlight words and read pages aloud. It waits for a PDF module that gives the words in the form the SDK reads.
 - **Several servers**, up to eight, and plain words when one can't be reached.
 - **A backup of every note in one file**, which brings them back on another device to the same books, never twice.

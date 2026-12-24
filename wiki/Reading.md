@@ -44,7 +44,7 @@ Mark a word and press **Look up**, or Ctrl+E to type one. The app looks on your 
 
 ## Letters and margins
 
-**Settings → How it looks** has the size of the words, the letters, the margins and the space between lines. They are for every book, whichever reader shows it. A book's own letters aren't used.
+**Settings → How it looks** has the size of the words, the letters, the margins and the space between lines. They are for every book, whichever reader shows it. Where a book brings fonts of its own, **Display** also has **Book's own**. Pictures and drawings in a book are shown in its text, on white.
 
 **In PDFs** choosing, highlighting and reading words aloud don’t work yet: the app is ready for it, and the PDF module doesn’t give the words in the form the app reads.
 
