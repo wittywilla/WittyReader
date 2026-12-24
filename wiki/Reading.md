@@ -46,4 +46,6 @@ Mark a word and press **Look up**, or Ctrl+E to type one. The app looks on your 
 
 **Settings → How it looks** has the size of the words, the letters, the margins and the space between lines. They are for every book, whichever reader shows it. A book's own letters aren't used.
 
-Not there yet: highlighting words and reading aloud in PDFs, and drawing on comics.
+**In PDFs** words are chosen, highlighted and read aloud the same way, on pages whose words the PDF module can give. A scanned page has none.
+
+Not there yet: drawing on comics.

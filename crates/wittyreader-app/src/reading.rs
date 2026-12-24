@@ -8,6 +8,7 @@ mod display;
 mod flow;
 mod pictures;
 mod undo;
+mod words;
 
 pub use flow::Spread;
 
@@ -143,12 +144,21 @@ pub struct Around<'a> {
     pub art: &'a mut Artwork,
 }
 
+/// A sentence that is said.
+#[derive(Clone)]
+struct Said {
+    text: String,
+    language: Option<String>,
+    /// Where it is in words that are laid out. None: it is on a picture of a page.
+    sentence: Option<Sentence>,
+}
+
 /// The book is read aloud.
 struct Aloud {
     /// The number of the line that is said, or asked for.
     n: u64,
     /// The sentence that is said. None: it is being looked for.
-    now: Option<Sentence>,
+    now: Option<Said>,
     paused: bool,
 }
 
@@ -166,6 +176,12 @@ pub struct Reading {
     thick: usize,
     history: undo::History,
     more: Vec<Above>,
+    /// The words of pages that are pictures. None: they were asked for.
+    words: HashMap<usize, Option<Vec<witty_app::Word>>>,
+    /// The words that are chosen on such a page.
+    picked: Option<words::Picked>,
+    /// The page and the sentence of it that is said.
+    speaking: Option<(usize, usize)>,
     find: String,
     looking: bool,
     hits: Option<(String, Vec<Hit>)>,
@@ -192,7 +208,7 @@ pub struct Reading {
     word: String,
     meant: Option<(String, Result<Found, String>)>,
     /// The book's item in its module.
-    item: String,
+    pub(crate) item: String,
     /// The library, for what is read of the book beside its pages.
     reader: Library,
     /// The sizes of its pages that are pictures, where the module says them.
@@ -247,8 +263,8 @@ pub enum Asks {
     Say(String, bool),
     /// Words in books are this much larger or smaller.
     Size(f32),
-    /// This is said aloud, as the line with this number.
-    Speak(u64, Sentence),
+    /// This is said aloud, as the line with this number, in the language it is in if the book says one.
+    Speak(u64, String, Option<String>),
     /// The voice stops.
     Hush,
     /// What these words mean, in the book's language if it says one.
@@ -294,6 +310,9 @@ impl Reading {
             thick: 0,
             history,
             more: Vec::new(),
+            words: HashMap::new(),
+            picked: None,
+            speaking: None,
             find: String::new(),
             looking: false,
             hits: None,
@@ -441,7 +460,7 @@ impl Reading {
     // What is done on other threads.
 
     fn turn(&mut self, to: Turn, work: &Work, look: &Look) -> Asks {
-        self.book.unselect();
+        self.unselect();
         if self.turning {
             self.then = Some(to);
             return Asks::Nothing;
@@ -560,21 +579,30 @@ impl Reading {
     }
 
     /// Reads aloud from what is selected, or from the page that shows.
-    fn begin(&mut self, work: &Work) {
+    fn begin(&mut self, work: &Work) -> Asks {
+        if self.pictures() {
+            return self.begin_pages(work);
+        }
         self.seek_line(work, |b| async move { b.sentence().await });
+        Asks::Hush
     }
 
     /// Goes to the sentence after the one that is said, or before it.
-    fn beside_line(&mut self, after: bool, work: &Work) {
-        match self.aloud.as_mut().and_then(|a| a.now.take()) {
-            Some(s) => self.seek_line(work, move |b| async move { b.beside(&s, after).await }),
-            None => self.begin(work),
+    fn beside_line(&mut self, after: bool, work: &Work) -> Asks {
+        if self.pictures() {
+            return self.beside_pages(after, work);
         }
+        match self.aloud.as_mut().and_then(|a| a.now.take()).and_then(|s| s.sentence) {
+            Some(s) => self.seek_line(work, move |b| async move { b.beside(&s, after).await }),
+            None => return self.begin(work),
+        }
+        Asks::Hush
     }
 
     /// Reads aloud no more.
     fn end(&mut self, work: &Work) -> Asks {
-        if self.aloud.take().is_some() {
+        self.speaking = None;
+        if self.aloud.take().is_some() && !self.pictures() {
             self.mark(work, |b| async move { b.say(None).await.map(|()| String::new()) });
         }
         Asks::Hush
@@ -585,9 +613,10 @@ impl Reading {
         let Some(aloud) = self.aloud.as_mut().filter(|a| a.n == n) else { return Asks::Nothing };
         match how {
             Ok(Some(s)) => {
-                aloud.now = Some(s.clone());
+                let now = Said { text: s.text.clone(), language: s.language.clone(), sentence: Some(s) };
+                aloud.now = Some(now.clone());
                 library.reached(&self.file, &self.book);
-                if aloud.paused { Asks::Nothing } else { Asks::Speak(n, s) }
+                if aloud.paused { Asks::Nothing } else { Asks::Speak(n, now.text, now.language) }
             }
             Ok(None) => {
                 self.end(work);
@@ -606,10 +635,11 @@ impl Reading {
             return Asks::Nothing;
         }
         match how {
-            Ok(()) => {
-                self.beside_line(true, work);
-                Asks::Nothing
-            }
+            Ok(()) => match self.beside_line(true, work) {
+                // What was said is over: there is nothing to stop.
+                Asks::Hush => Asks::Nothing,
+                then => then,
+            },
             Err(e) => {
                 self.end(work);
                 Asks::Say(e, true)
@@ -622,7 +652,7 @@ impl Reading {
         let Some(aloud) = self.aloud.as_mut().filter(|a| !a.paused) else { return Asks::Nothing };
         let Some(s) = aloud.now.clone() else { return Asks::Nothing };
         aloud.n = voice::number();
-        Asks::Speak(aloud.n, s)
+        Asks::Speak(aloud.n, s.text, s.language)
     }
 
     /// The buttons while the book is read aloud.
@@ -767,8 +797,8 @@ impl Reading {
                     };
                     if let Some(mark) = found {
                         self.edit(mark);
-                    } else if self.book.selected().is_some() {
-                        self.book.unselect();
+                    } else if self.selected().is_some() {
+                        self.unselect();
                     } else {
                         let part = (x - self.area.x) / self.area.w.max(1.0);
                         let from_right = if self.pictures() { self.from_right() } else { self.book.right_to_left() };
@@ -784,6 +814,7 @@ impl Reading {
                         }
                     }
                 }
+                Touch::Select(from, to) if self.pictures() => self.pick(from, to),
                 Touch::Select(from, to) => {
                     let (book, (left, top)) = self.side(from.0);
                     book.select((from.0 - left, from.1 - top), (to.0 - left, to.1 - top), &mut measure);
@@ -925,7 +956,7 @@ impl Reading {
         }
         if self.hand.is_some() {
             self.tools(&mut d, framed);
-        } else if self.book.selected().is_some() && !matches!(self.panel, Panel::Note(_)) {
+        } else if self.selected().is_some() && !matches!(self.panel, Panel::Note(_)) {
             self.chosen(&mut d, framed);
         } else if self.aloud.is_some() {
             self.heard(&mut d, framed);
@@ -1008,7 +1039,7 @@ impl Reading {
             all.push(("contents", "Contents", open(&Panel::Contents)));
         }
         all.push(("find-open", "Search", open(&Panel::Find)));
-        if self.book.reads_aloud() {
+        if self.can_hear() {
             all.push(("aloud", "Read aloud", Some(self.aloud.is_some())));
         }
         if self.book.keeps_marks() {
@@ -1145,7 +1176,7 @@ impl Reading {
             );
             all.push(("note-new".into(), "Add a note".into(), How::default(), None));
         }
-        if self.book.reads_aloud() {
+        if self.can_hear() {
             all.push(("define".into(), "Look up".into(), How::default(), None));
             all.push(("aloud/from".into(), "Read aloud from here".into(), How::default(), None));
         }
@@ -1447,7 +1478,7 @@ impl Reading {
         if self.hand.is_none() && moved {
             if scrolls {
                 self.pan.1 = (self.pan.1 + dy).clamp((self.area.h - self.tall).min(0.0), 0.0);
-            } else if !self.pictures() {
+            } else if !self.pictures() || self.on_word(from.0, from.1) {
                 self.touches.retain(|t| !matches!(t, Touch::Select(..)));
                 self.touches.push(Touch::Select(from, (x, y)));
             } else {
@@ -1463,7 +1494,7 @@ impl Reading {
             Some(_) => self.touches.push(Touch::Wrote(drag.points)),
             None if !drag.moved => self.touches.push(Touch::Tap(x, y)),
             // A page of pictures that isn't enlarged is turned by pulling it aside.
-            None if self.pictures() => {
+            None if self.pictures() && !self.on_word(from.0, from.1) => {
                 if let Some(to) = self.pulled(x - from.0, y - from.1) {
                     self.turn(to, work, look);
                 }
@@ -1504,8 +1535,8 @@ impl Reading {
             self.panel = Panel::None;
         } else if self.hand.is_some() {
             self.hand = None;
-        } else if self.book.selected().is_some() {
-            self.book.unselect();
+        } else if self.selected().is_some() {
+            self.unselect();
         } else if self.zoom > 1.0 {
             (self.zoom, self.jump) = (1.0, true);
         } else {
@@ -1569,10 +1600,10 @@ impl Reading {
                     'g' | 't' => "contents",
                     'z' => "undo",
                     'y' => "redo",
-                    'e' if self.book.reads_aloud() => "define",
-                    'l' if self.book.reads_aloud() => "aloud",
+                    'e' if self.can_hear() => "define",
+                    'l' if self.can_hear() => "aloud",
                     'p' if self.aloud.is_some() => "aloud/pause",
-                    'c' if self.book.selected().is_some() => "copy",
+                    'c' if self.selected().is_some() => "copy",
                     '+' | '=' => "larger",
                     '-' => "smaller",
                     '0' => "usual",
@@ -1691,9 +1722,9 @@ impl Reading {
             "aloud" => return self.listen(which, work),
             "define" => {
                 (self.panel, self.bars) = (Panel::Word, true);
-                if let Some(words) = self.book.selected() {
+                if let Some(words) = self.selected() {
                     self.word = words.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect();
-                    self.book.unselect();
+                    self.unselect();
                     return self.define();
                 }
                 ask.focus(id("word"));
@@ -1702,7 +1733,7 @@ impl Reading {
             "define-now" => return self.define(),
             "draw" if self.hand.is_some() => self.hand = None,
             "draw" => {
-                self.book.unselect();
+                self.unselect();
                 (self.hand, self.panel) = (Some(Hand::Pen), Panel::None);
             }
             "hand" => self.hand = Hand::ALL.iter().find(|(_, part, _)| *part == which).map(|(hand, ..)| *hand),
@@ -1712,20 +1743,26 @@ impl Reading {
             "redo" => self.replay(false, work),
             "colour" => {
                 let colour = which.to_owned();
-                self.mark(work, |b| async move { b.highlight(&colour, "").await.map(|_| String::new()) });
+                if !self.pictures() {
+                    self.mark(work, |b| async move { b.highlight(&colour, "").await.map(|_| String::new()) });
+                } else if let Some(mark) = self.picked_mark(&colour, "") {
+                    self.unselect();
+                    self.mark(work, |b| async move { b.add_mark(&mark).await.map(|_| String::new()) });
+                }
             }
             "note-new" => {
-                let quote = self.book.selected().unwrap_or_default();
+                let quote = self.selected().unwrap_or_default();
                 self.panel = Panel::Note(Draft { of: None, quote, colour: "yellow".into(), words: String::new() });
                 ask.focus(id("note"));
             }
             "copy" | "cite" => {
-                let Some(quote) = self.book.selected() else { return Asks::Nothing };
-                ask.copy(if name == "cite" { self.cites(&quote, self.book.place().0) } else { quote });
-                self.book.unselect();
+                let Some(quote) = self.selected() else { return Asks::Nothing };
+                let at = self.picked.map_or(self.book.place().0, |p| p.page as f64);
+                ask.copy(if name == "cite" { self.cites(&quote, at) } else { quote });
+                self.unselect();
                 return Asks::Say("Copied.".into(), false);
             }
-            "unselect" => self.book.unselect(),
+            "unselect" => self.unselect(),
             "tint" => {
                 if let Panel::Note(note) = &mut self.panel {
                     note.colour = which.to_owned();
@@ -1753,9 +1790,9 @@ impl Reading {
     /// What the buttons of the voice do.
     fn listen(&mut self, what: &str, work: &Work) -> Asks {
         match what {
-            "from" => self.begin(work),
+            "from" => return self.begin(work),
             "" | "stop" if self.aloud.is_some() => return self.end(work),
-            "" if self.book.reads_aloud() => self.begin(work),
+            "" if self.can_hear() => return self.begin(work),
             "pause" => match self.aloud.as_mut() {
                 Some(a) if a.paused => {
                     a.paused = false;
@@ -1763,13 +1800,13 @@ impl Reading {
                     if a.now.is_some() {
                         return self.again();
                     }
-                    self.begin(work);
+                    return self.begin(work);
                 }
                 Some(a) => a.paused = true,
                 None => {}
             },
-            "back" => self.beside_line(false, work),
-            "next" => self.beside_line(true, work),
+            "back" => return self.beside_line(false, work),
+            "next" => return self.beside_line(true, work),
             "slower" => return Asks::Speed(-0.1),
             "faster" => return Asks::Speed(0.1),
             _ => {}
@@ -1793,6 +1830,12 @@ impl Reading {
                 self.mark(work, |b| async move { b.remove_mark(mark.id).await.map(|()| "It is gone.".into()) })
             }
             Some(mark) => self.mark(work, |b| async move { b.change_mark(mark.id, &note.colour, &words).await.map(|()| "Saved.".into()) }),
+            None if self.pictures() => {
+                if let Some(mark) = self.picked_mark(&note.colour, &words) {
+                    self.unselect();
+                    self.mark(work, |b| async move { b.add_mark(&mark).await.map(|_| "Saved.".into()) });
+                }
+            }
             None => self.mark(work, |b| async move { b.highlight(&note.colour, &words).await.map(|_| "Saved.".into()) }),
         }
         Asks::Nothing

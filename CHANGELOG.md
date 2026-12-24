@@ -15,6 +15,7 @@ What changed in WittyReader, newest first. What changed before it had a reposito
 - **A renamed or moved book keeps your place and notes.** It is known by what is in the file.
 - **Notes** say their chapter or page, are exported as filtered or per book (Markdown or a backup file), colours can be given a
   meaning, and marks can be undone and redone.
+- **PDFs:** choose words to highlight them, add a note, copy or look them up, and have pages read aloud, where the module gives the words.
 - **Several servers**, up to eight, and plain words when one can't be reached.
 - **A backup of every note in one file**, which brings them back on another device to the same books, never twice.
 - **Letters, margins and space between lines** are set once, for books of every kind. A book without a cover gets a drawn one.

@@ -52,6 +52,8 @@ pub enum Done {
     Note(String, Option<String>),
     /// How many letters each chapter of the open book has.
     Counted(Vec<usize>),
+    /// The words of a page of the book that is this item.
+    Words(String, usize, Result<Vec<witty_app::Word>, String>),
     /// Something that needs nothing done.
     Nothing,
     /// The open book turned to another page, or there was none.

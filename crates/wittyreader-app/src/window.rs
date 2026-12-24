@@ -814,8 +814,8 @@ impl Window {
                 let words = format!("The words are at {} %", (self.shelf.kept.text_size * 100.0).round());
                 ask.announce(words);
             }
-            Asks::Speak(n, s) => {
-                if let Err(e) = self.speak(n, s.text, s.language, ask) {
+            Asks::Speak(n, words, language) => {
+                if let Err(e) = self.speak(n, words, language, ask) {
                     let stops = self.reading.as_mut().zip(self.work.as_ref()).map(|(book, work)| book.spoken(n, Err(e), work));
                     self.asks(stops.unwrap_or(Asks::Nothing), ask);
                 }
@@ -990,6 +990,13 @@ impl Window {
                 if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
                     book.noted(to, words, work);
                 }
+            }
+            Done::Words(item, page, words) => {
+                let asks = match (&mut self.reading, &self.work) {
+                    (Some(book), Some(work)) if book.item == item => book.words_came(page, words, work),
+                    _ => Asks::Nothing,
+                };
+                self.asks(asks, ask);
             }
             Done::Counted(all) => {
                 if let Some(book) = &mut self.reading {

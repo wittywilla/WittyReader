@@ -156,6 +156,9 @@ impl Reading {
             }
         }
         self.follow_scroll(a);
+        let seen: Vec<usize> = self.near().iter().map(|l| l.page).collect();
+        self.ask_words(seen.into_iter(), a.work);
+        self.mark_words(scene);
     }
 
     /// A strip that was scrolled is at another page: it is kept.
