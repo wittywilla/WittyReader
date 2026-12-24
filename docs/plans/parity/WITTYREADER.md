@@ -34,11 +34,11 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | Where you stopped | Every book opens where it was left | done |
 | Contents | Jump to a chapter or a page | done |
 | Search in a book | Finds words and goes to them | done |
-| Highlights and notes | In colours, with words of your own | done: books, and PDF pages whose words the module gives (not yet tried with the module) |
+| Highlights and notes | In colours, with words of your own | done in books. PDF words: built in the app, blocked (WittyPDF 6ca504d does not match SDK 90faabd) |
 | Bookmarks | Mark a page and go back to it | done |
 | Pen | Drawing on a page, with pressure | part: books and PDFs. Comics have none until the module says how large its pages are |
 | Citations | Copy a quote with where it is from | done |
-| Reading aloud | The system's voice reads the page | done: a sentence at a time, marked; PDFs where the module gives the words (not yet tried with the module) |
+| Reading aloud | The system's voice reads the page | done in books: a sentence at a time, marked. PDFs: built, blocked like highlights |
 | Dictionary | Looked a word up online, only when turned on | part: looks a word and its base form up on the device, never online. The app comes with no dictionary yet |
 | Reader settings | Each module's own settings, in Settings | done: letters, margins and space between lines are set once for every module, and each module's own settings are there too |
 | Finished | A book read to its end says so | done |
@@ -74,7 +74,7 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | Screen readers | Everything has a name and a role | done |
 | Links | Only web and mail links leave the app | done |
 | Private | Nothing is uploaded unless a server is connected, and it works with no network | done |
-| Connect to a server | Reads the books of a WittyMediaServer the person adds | done: by a code, with copies to read away from it and the place kept on both sides. Notes aren't sent to it |
+| Connect to a server | Reads the books of a WittyMediaServer the person adds | done: by a code, with copies to read away from it and the place kept on both sides. Notes aren't sent to it. Tried on Windows against a real server: sign-in, lists, copies, place both ways, server away, sign-out |
 | Installers | Windows setup, macOS disk image and ZIP, deb, rpm and AppImage | part: scripts for Windows setup, macOS disk image, deb, rpm, Arch and a tar.gz in place of the AppImage; none has been built |
 | File associations | Offers to open EPUB, PDF and CBZ, and takes over nothing | done |
 | Uninstallers | Ask whether to delete the books and notes too | done |
@@ -95,5 +95,5 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | Time left | From the person's own reading pace | done |
 | Undo and redo | Of bookmarks, highlights, notes and drawings, while the book is open | done |
 | A moved book | Keeps its place and notes | done |
-| Several servers | Up to eight | done: tried against no real server |
+| Several servers | Up to eight | done: not yet tried with two servers |
 | The book's own letters | A book's fonts | to do: the SDK leaves a book's fonts out |
