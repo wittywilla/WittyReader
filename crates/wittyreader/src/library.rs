@@ -6,6 +6,7 @@
 
 use crate::{
     dictionary::Dictionaries,
+    identity::{self, Prints, Record},
     kept::Kept,
     notes::{self, Backup, Note, Of},
     reader::{Opened, Reader},
@@ -43,6 +44,8 @@ pub struct Shown {
     pub year: i64,
     /// Its file.
     pub file: PathBuf,
+    /// Its print, when it was needed. Empty: it wasn't.
+    pub print: String,
     /// Its cover, as [`picture`] takes apart. Empty: it has none.
     pub picture: String,
     /// When it was added.
@@ -93,6 +96,8 @@ pub struct Shelf {
     pub far: Far,
     /// The voices of this device, once they were asked for.
     pub voices: Vec<Voice>,
+    /// What the app takes up on this device: its copies from a server, and all else it keeps, in bytes.
+    pub storage: (u64, u64),
 }
 
 /// A voice of the system.
@@ -140,6 +145,7 @@ struct Inside {
     credits: Arc<Vec<Credit>>,
     link: Link,
     dictionaries: Dictionaries,
+    prints: Mutex<Prints>,
 }
 
 /// The library. Clones are the same one.
@@ -159,6 +165,7 @@ pub struct Added {
 
 /// A name of a file for the app's addresses, the same at every start.
 pub fn key(file: &Path) -> String {
+    let file = whole(file);
     // FNV-1a: only a name, and it has to stay the same whatever Rust's own hash becomes.
     let hash = file
         .as_os_str()
@@ -240,8 +247,20 @@ fn format(file: &Path) -> &'static str {
     }
 }
 
+/// A path the one way the app writes it: a folder that is reached by a link is named as what it leads to, the
+/// same as the modules name it. A file that is gone keeps its name in the folder it was in.
 fn whole(path: &Path) -> PathBuf {
-    std::path::absolute(path).unwrap_or_else(|_| path.to_owned())
+    let there = std::fs::canonicalize(path).ok().or_else(|| {
+        Some(std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?))
+    });
+    match there {
+        // Windows names it with a prefix that not every program reads.
+        Some(p) => match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")).filter(|s| s.as_bytes().get(1) == Some(&b':')) {
+            Some(plain) => PathBuf::from(plain),
+            None => p,
+        },
+        None => std::path::absolute(path).unwrap_or_else(|_| path.to_owned()),
+    }
 }
 
 fn file_title(file: &Path) -> String {
@@ -252,11 +271,36 @@ fn file_name(file: &Path) -> String {
     file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// The headings of a book's chapters by their number, the first of each.
+fn headings(opened: &Opened) -> std::collections::BTreeMap<usize, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for c in opened.book.contents() {
+        let path = c.to.split('#').next().unwrap_or_default();
+        let at = opened.spine.iter().position(|p| p == path).or_else(|| path.parse().ok());
+        if let Some(at) = at {
+            out.entry(at).or_insert_with(|| c.title.clone());
+        }
+    }
+    out
+}
+
+/// How many bytes the files of a folder take, without following links out of it.
+fn taken(folder: &Path, deep: usize) -> u64 {
+    let list = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    list.map(|entry| match entry.metadata() {
+        Ok(m) if m.is_dir() && deep > 0 => taken(&entry.path(), deep - 1),
+        Ok(m) if m.is_file() => m.len(),
+        _ => 0,
+    })
+    .sum()
+}
+
 fn said(p: &Problem) -> String {
     if p.detail.is_empty() { p.title.clone() } else { format!("{}. {}", p.title.trim_end_matches('.'), p.detail) }
 }
 
-fn shown(module: usize, e: Entry) -> Shown {
+fn shown(module: usize, mut e: Entry) -> Shown {
+    e.file = whole(&e.file);
     Shown {
         key: key(&e.file),
         format: format(&e.file),
@@ -272,6 +316,7 @@ fn shown(module: usize, e: Entry) -> Shown {
         done: e.done,
         alone: e.alone,
         missing: !e.file.exists(),
+        print: String::new(),
         from: Some((module, e.item)),
         file: e.file,
     }
@@ -282,6 +327,7 @@ impl Library {
     /// answer. Call it in a tokio runtime.
     pub fn start(modules: &Path, data: &Path) -> Result<(Self, Vec<String>), String> {
         std::fs::create_dir_all(data).map_err(|e| format!("The app can't keep its things in {}: {e}", data.display()))?;
+        let data = &whole(data);
         let (kept, wrong) = Kept::read(data);
         let (reader, mut notes) = Reader::start(modules, data)?;
         notes.extend(wrong);
@@ -294,8 +340,10 @@ impl Library {
         // A packed app lists its dictionaries in its own credits too.
         credits.dedup();
         let credits = Arc::new(credits);
+        let prints = Mutex::new(Prints::read(data));
         Ok((
             Self(Arc::new(Inside {
+                prints,
                 reader,
                 kept: Mutex::new(kept),
                 notes: Mutex::default(),
@@ -380,12 +428,169 @@ impl Library {
         found.into_values().collect()
     }
 
+    /// The print of a file, and its size. None: it isn't there.
+    pub fn print(&self, file: &Path) -> Option<(String, u64)> {
+        let mut prints = self.0.prints.lock().unwrap_or_else(|p| p.into_inner());
+        let out = prints.of(file);
+        prints.write(self.0.reader.data());
+        out
+    }
+
+    fn module_id(&self, module: usize) -> &str {
+        &self.0.reader.modules()[module].manifest().id
+    }
+
+    /// Keeps a second time what is written in a book, by what is in its file.
+    fn remember(&self, file: &Path, module: usize, item: &str, marks: &[witty_app::Mark]) {
+        let Some((print, size)) = self.print(file) else { return };
+        let data = self.0.reader.data();
+        let before = identity::record(data, &print);
+        // A book nothing was ever written in needs no record.
+        if marks.is_empty() && before.is_none() {
+            return;
+        }
+        // A copy that was never opened doesn't say that the notes are gone.
+        if marks.is_empty() && before.as_ref().is_some_and(|r| r.item != item) {
+            return;
+        }
+        let before = before.unwrap_or_default();
+        let (place, headings) = (before.place, before.headings);
+        let module = self.module_id(module).to_owned();
+        let record = Record { module, item: item.to_owned(), path: file.to_owned(), size, place, headings, marks: marks.to_vec() };
+        if let Err(e) = identity::keep(data, &print, &record) {
+            log::warn!("{e}");
+        }
+    }
+
+    /// Keeps where the person stopped in a book, by what is in its file.
+    pub fn remember_place(&self, file: &Path, place: f64) {
+        let Some((print, _)) = self.print(file) else { return };
+        let data = self.0.reader.data();
+        let Some(mut record) = identity::record(data, &print) else { return };
+        if (record.place - place).abs() > f64::EPSILON {
+            record.place = place;
+            if let Err(e) = identity::keep(data, &print, &record) {
+                log::warn!("{e}");
+            }
+        }
+    }
+
+    /// Gives a book that is another item than last time, as after its file was renamed or moved, what was
+    /// written in it and where the person stopped.
+    async fn follow(&self, file: &Path, opened: &Opened) {
+        let Some((print, size)) = self.print(file) else { return };
+        let data = self.0.reader.data();
+        let mut record = identity::record(data, &print).unwrap_or_default();
+        let module = self.module_id(opened.module).to_owned();
+        let headings = headings(opened);
+        if record.item == opened.item && record.module == module {
+            if record.headings != headings {
+                record.headings = headings;
+                if let Err(e) = identity::keep(data, &print, &record) {
+                    log::warn!("{e}");
+                }
+            }
+            return;
+        }
+        record.headings = headings;
+        if !record.item.is_empty() {
+            if opened.book.keeps_marks() {
+                for mark in identity::missing(&record, &opened.book.marks()) {
+                    if let Err(p) = opened.book.add_mark(&mark).await {
+                        log::warn!("A note of a moved book can't be kept: {}", said(&p));
+                    }
+                }
+            }
+            if record.place > 0.0 && opened.book.place().0 <= 0.0 && let Err(p) = opened.book.go(record.place).await {
+                log::warn!("The place in a moved book can't be found: {}", said(&p));
+            }
+        }
+        (record.module, record.item, record.path, record.size) = (module, opened.item.clone(), file.to_owned(), size);
+        if opened.book.keeps_marks() {
+            record.marks = opened.book.marks();
+        }
+        record.place = opened.book.place().0;
+        if let Err(e) = identity::keep(data, &print, &record) {
+            log::warn!("{e}");
+        }
+    }
+
+    /// Brings along what the app knew of files that were renamed or moved: the one that is gone and the one that
+    /// came have the same print.
+    fn moved(&self, books: &[Shown]) {
+        let kept = self.kept();
+        let gone: Vec<&crate::kept::File> = kept.files.iter().filter(|f| !f.print.is_empty() && !f.path.exists()).collect();
+        let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for f in gone {
+            let there = books.iter().filter(|b| !b.missing && std::fs::metadata(&b.file).is_ok_and(|m| m.len() == f.size));
+            if let Some(b) = there.into_iter().find(|b| self.print(&b.file).is_some_and(|(p, _)| p == f.print)) {
+                moves.push((f.path.clone(), b.file.clone()));
+            }
+        }
+        if moves.is_empty() {
+            return;
+        }
+        let changed = self.change(|k| {
+            for (from, to) in &moves {
+                let Some(old) = k.files.iter().find(|f| f.path == *from).cloned() else { continue };
+                k.files.retain(|f| f.path != *from);
+                let new = k.at(to);
+                new.added = old.added.or(new.added);
+                new.opened = new.opened.max(old.opened);
+                new.reached = new.reached.max(old.reached);
+                (new.print, new.size) = (old.print.clone(), old.size);
+                if new.title.is_empty() {
+                    (new.title, new.author) = (old.title, old.author);
+                }
+            }
+        });
+        if let Err(e) = changed {
+            log::warn!("{e}");
+        }
+    }
+
+    /// The same file twice is one book: the one that was read last, else the one in a folder.
+    fn once(&self, books: &mut Vec<Shown>) {
+        let mut sizes: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (i, b) in books.iter().enumerate() {
+            if let Ok(m) = std::fs::metadata(&b.file) {
+                sizes.entry(m.len()).or_default().push(i);
+            }
+        }
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        let mut drop = HashSet::new();
+        for same in sizes.values().filter(|s| s.len() > 1) {
+            for &i in same {
+                let Some((print, _)) = self.print(&books[i].file) else { continue };
+                books[i].print = print.clone();
+                let Some(&first) = seen.get(&print) else {
+                    seen.insert(print, i);
+                    continue;
+                };
+                let rank = |b: &Shown| (b.opened, !b.alone, std::cmp::Reverse(b.file.clone()));
+                let (keep, lose) = if rank(&books[i]) > rank(&books[first]) { (i, first) } else { (first, i) };
+                let (reached, done) = (books[lose].reached, books[lose].done);
+                books[keep].reached = books[keep].reached.max(reached);
+                books[keep].done |= done;
+                seen.insert(print, keep);
+                drop.insert(lose);
+            }
+        }
+        let mut i = 0;
+        books.retain(|_| {
+            i += 1;
+            !drop.contains(&(i - 1))
+        });
+    }
+
     /// Everything as it is now.
     pub async fn shelf(&self) -> Shelf {
+        let found = self.entries().await;
+        self.moved(&found);
         let kept = self.kept();
         let hidden: HashSet<&Path> = kept.hidden.iter().map(PathBuf::as_path).collect();
         let own: HashMap<&Path, &crate::kept::File> = kept.files.iter().map(|f| (f.path.as_path(), f)).collect();
-        let mut books = self.entries().await;
+        let mut books = found;
         books.retain(|b| !hidden.contains(b.file.as_path()) && (!b.alone || own.contains_key(b.file.as_path())));
         for b in &mut books {
             if let Some(f) = own.get(b.file.as_path()) {
@@ -406,8 +611,10 @@ impl Library {
             reached: f.reached,
             alone: true,
             missing: !f.path.exists(),
+            print: f.print.clone(),
             ..Shown::default()
         }));
+        self.once(&mut books);
         Shelf {
             books,
             folders: self.folders(),
@@ -418,6 +625,10 @@ impl Library {
             credits: self.0.credits.clone(),
             far: self.far(),
             voices: Vec::new(),
+            storage: {
+                let copies: u64 = kept.copies.iter().filter_map(|c| std::fs::metadata(&c.file).ok()).map(|m| m.len()).sum();
+                (copies, taken(self.0.reader.data(), 6).saturating_sub(copies))
+            },
             kept,
         }
     }
@@ -446,7 +657,7 @@ impl Library {
             }
             match self.know(&path).await {
                 Ok(i) => {
-                    let e = self.0.reader.modules()[i].entries().await.unwrap_or_default().into_iter().find(|e| e.file == path);
+                    let e = self.0.reader.modules()[i].entries().await.unwrap_or_default().into_iter().find(|e| whole(&e.file) == path);
                     let mut kept = self.locked();
                     kept.hidden.retain(|p| *p != path);
                     let f = kept.at(&path);
@@ -500,7 +711,7 @@ impl Library {
     /// added again. Only a copy of the server's is deleted.
     pub fn remove(&self, file: &Path, alone: bool) -> Result<(), String> {
         if let Some(copy) = self.copy_at(file) {
-            return self.drop_copy(&copy.id);
+            return self.drop_one(&copy);
         }
         self.change(|k| {
             k.files.retain(|f| f.path != file);
@@ -518,15 +729,20 @@ impl Library {
             return Err(Problem::new(403, "WM4003", "The server has to be asked first", why));
         }
         let opened = self.0.reader.open(&file, look).await?;
+        self.follow(&file, &opened).await;
         if let Some(copy) = self.copy_at(&file).filter(|c| c.moved) {
             opened.book.go(copy.at as f64 / 1000.0).await?;
         }
         let entry = self.0.reader.modules()[opened.module].entry(&opened.item).await.ok();
+        let print = self.print(&file);
         let kept = self.change(|k| {
             k.hidden.retain(|p| *p != file);
             let f = k.at(&file);
             f.opened = Some(Timestamp::now());
             f.title = opened.book.title().to_owned();
+            if let Some((print, size)) = print {
+                (f.print, f.size) = (print, size);
+            }
             if let Some(e) = entry {
                 f.author = e.author;
             }
@@ -570,7 +786,17 @@ impl Library {
                 }
             };
             marks.sort_by(|a, b| a.pos.total_cmp(&b.pos).then(a.id.cmp(&b.id)));
-            out.extend(marks.into_iter().map(|mark| Note { key: b.key.clone(), title: b.title.clone(), author: b.author.clone(), mark }));
+            self.remember(&b.file, *module, item, &marks);
+            let headings = self.print(&b.file).and_then(|(print, _)| identity::record(self.0.reader.data(), &print)).map(|r| r.headings);
+            let headings = headings.unwrap_or_default();
+            out.extend(marks.into_iter().map(|mark| Note {
+                key: b.key.clone(),
+                title: b.title.clone(),
+                author: b.author.clone(),
+                heading: headings.get(&mark.chapter).cloned().unwrap_or_default(),
+                pages: b.format != "book",
+                mark,
+            }));
         }
         let mut all = self.0.notes.lock().unwrap_or_else(|p| p.into_inner());
         *all = Arc::new(match only {
@@ -580,9 +806,9 @@ impl Library {
         out
     }
 
-    /// Every note as a file that another device takes in.
-    pub async fn backup(&self) -> Result<Vec<u8>, String> {
-        let (notes, books) = (self.read_notes(None).await, self.shelf().await.books);
+    /// The notes of one book or of every book, as a file that another device takes in.
+    pub async fn backup(&self, only: Option<&str>) -> Result<Vec<u8>, String> {
+        let (notes, books) = (self.read_notes(only).await, self.shelf().await.books);
         let mut out: Vec<Of> = Vec::new();
         let mut last = String::new();
         for n in notes {

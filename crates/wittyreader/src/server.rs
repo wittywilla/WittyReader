@@ -25,6 +25,9 @@ const ASK: Duration = Duration::from_secs(3);
 /// How often it is asked for a copy it has to get ready, and how many times.
 const READY: (Duration, usize) = (Duration::from_secs(4), 300);
 
+/// The most servers the app keeps.
+pub const MOST_SERVERS: usize = 8;
+
 /// How the app and the server stand.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Step {
@@ -58,6 +61,8 @@ pub struct Far {
     pub books: Vec<Remote>,
     /// How many there are in all.
     pub total: u64,
+    /// Another server is being added beside the one there is.
+    pub adding: bool,
     /// There are more: what asks for them.
     pub next: Option<String>,
     /// The copies on their way, and how much of each is here, in percent.
@@ -170,6 +175,47 @@ impl Library {
         e.to_string()
     }
 
+    /// The servers the person connected, the one in use first.
+    pub fn servers(&self) -> Vec<Known> {
+        let kept = self.kept();
+        kept.server.into_iter().chain(kept.others).collect()
+    }
+
+    /// Connects another server beside this one.
+    pub fn far_add(&self) {
+        if self.servers().len() >= MOST_SERVERS {
+            return self.far_change(|f| f.problem = format!("The app keeps {MOST_SERVERS} servers at most. Sign out of one first."));
+        }
+        self.far_change(|f| *f = Far { adding: true, round: f.round + 1, ..Far::default() });
+    }
+
+    /// Changes to another of the servers.
+    pub async fn far_use(&self, id: &str) {
+        let Some(known) = self.kept().others.into_iter().find(|k| k.id == id) else { return };
+        let kept = self.change(|k| {
+            k.others.retain(|o| o.id != known.id);
+            k.others.extend(k.server.replace(known.clone()));
+        });
+        self.set_server(None);
+        self.far_change(|f| *f = Far { round: f.round + 1, ..Far::default() });
+        self.far_start().await;
+        if let Err(e) = kept {
+            self.far_change(|f| f.problem = e);
+        }
+    }
+
+    /// The server of an id, signed in as it was kept. None: it has to be connected again.
+    async fn signed_in(&self, known: Known) -> Option<Server> {
+        if let Ok(server) = self.server()
+            && server.known().id == known.id
+        {
+            return Some(server);
+        }
+        let id = known.id.clone();
+        let token = secret(move |keys| keys.get(&id)).await.flatten()?;
+        Some(Server::of(known, token))
+    }
+
     /// Goes on with the server the person connected before.
     pub async fn far_start(&self) {
         let Some(known) = self.kept().server else { return };
@@ -201,6 +247,7 @@ impl Library {
 
     /// Asks the server that was found for a code, and waits until somebody approves it there.
     pub async fn far_pair(&self) {
+        let adding = self.far_locked().adding;
         let known = match self.far().step {
             Step::Found(known) | Step::Lost(known) | Step::Code(known, _) => known,
             Step::Out | Step::In(_) => return,
@@ -235,18 +282,21 @@ impl Library {
                     let (id, kept) = (known.id.clone(), token.clone());
                     let store = secret(move |keys| keys.set(&id, &kept)).await.unwrap_or_else(|| Err("it didn't answer".into()));
                     self.set_server(Some(Server::of(known.clone(), token)));
-                    // Copies of another server or account aren't this one's.
-                    let before = self.kept().server.filter(|b| (&b.id, &b.account) != (&known.id, &known.account));
+                    // Copies another account of this server made aren't this one's.
+                    let before = self.servers().into_iter().find(|b| b.id == known.id && b.account != known.account);
                     let mut wrong = Vec::new();
-                    if let Some(before) = before {
-                        for c in self.kept().copies {
-                            wrong.extend(self.drop_copy(&c.id).err());
-                        }
-                        if before.id != known.id {
-                            drop(secret(move |keys| keys.remove(&before.id)).await);
-                        }
+                    if before.is_some() {
+                        wrong.extend(self.drop_copies(&known.id));
                     }
-                    wrong.extend(self.change(|k| k.server = Some(known.clone())).err());
+                    wrong.extend(
+                        self.change(|k| {
+                            k.others.retain(|o| o.id != known.id);
+                            let old = k.server.replace(known.clone());
+                            k.others.extend(old.filter(|o| o.id != known.id));
+                            k.others.truncate(MOST_SERVERS - 1);
+                        })
+                        .err(),
+                    );
                     self.far_change(|f| {
                         *f = Far { step: Step::In(known), round: f.round, ..Far::default() };
                         if let Err(e) = store {
@@ -266,23 +316,36 @@ impl Library {
                 }
                 Err(e) => e.to_string(),
             };
-            return self.far_change(|f| (f.step, f.problem) = (Step::Found(known.clone()), over));
+            return self.far_change(|f| (f.step, f.problem, f.adding) = (Step::Found(known.clone()), over, adding));
         }
     }
 
     /// Lets go of a server that was found, or of its code.
     pub fn far_cancel(&self) {
-        let before = self.kept().server.map_or(Step::Out, Step::Lost);
+        let known = self.kept().server;
+        let signed_in = self.server().is_ok();
         self.far_change(|f| {
             if !matches!(f.step, Step::In(_)) {
+                let before = match known {
+                    Some(known) if signed_in => Step::In(known),
+                    Some(known) => Step::Lost(known),
+                    None => Step::Out,
+                };
                 *f = Far { step: before, round: f.round + 1, ..Far::default() };
             }
         });
     }
 
-    /// Signs out: at the server, in the system's store, and with every copy deleted. What it answers is in plain
-    /// words.
+    /// Deletes the copies of one server. It says what couldn't be deleted.
+    fn drop_copies(&self, server: &str) -> Vec<String> {
+        let copies = self.kept().copies.into_iter().filter(|c| c.server == server);
+        copies.filter_map(|c| self.drop_one(&c).err()).collect()
+    }
+
+    /// Signs out of the server in use: at the server, in the system's store, and with its copies deleted. What it
+    /// answers is in plain words.
     pub async fn far_leave(&self) -> Result<String, String> {
+        let Some(known) = self.kept().server else { return Ok(String::new()) };
         // Downloads stop by themselves once they aren't in the list any more.
         self.far_change(|f| f.getting.clear());
         let told = match self.server() {
@@ -290,24 +353,29 @@ impl Library {
             Err(_) => false,
         };
         self.set_server(None);
-        let mut wrong = Vec::new();
-        for c in self.kept().copies {
-            wrong.extend(self.drop_copy(&c.id).err());
-        }
-        if let Some(known) = self.kept().server
-            && let Some(Err(e)) = secret(move |keys| keys.remove(&known.id)).await
-        {
+        let mut wrong = self.drop_copies(&known.id);
+        let id = known.id.clone();
+        if let Some(Err(e)) = secret(move |keys| keys.remove(&id)).await {
             wrong.push(format!("The sign-in can't be taken out of this device's store for secrets: {e}"));
         }
-        wrong.extend(self.change(|k| k.server = None).err());
+        wrong.extend(
+            self.change(|k| {
+                k.server = None;
+                if !k.others.is_empty() {
+                    k.server = Some(k.others.remove(0));
+                }
+            })
+            .err(),
+        );
         self.far_change(|f| *f = Far { round: f.round + 1, ..Far::default() });
+        self.far_start().await;
         if !wrong.is_empty() {
             return Err(wrong.join(" "));
         }
         Ok(if told {
-            "You are signed out, and the copies are deleted. Your notes stay."
+            "You are signed out, and its copies are deleted. Your notes stay."
         } else {
-            "The app is signed out, and the copies are deleted. The server couldn't be told, so end this device's sign-in there too."
+            "The app is signed out, and its copies are deleted. The server couldn't be told, so end this device's sign-in there too."
         }
         .into())
     }
@@ -368,10 +436,11 @@ impl Library {
 
     /// Brings a book here, and says where its file is. One that is here already isn't brought again.
     pub async fn far_get(&self, id: &str) -> Result<PathBuf, String> {
-        if let Some(c) = self.kept().copies.into_iter().find(|c| c.id == id && c.file.is_file()) {
+        let server = self.server()?;
+        let from = server.known().id.clone();
+        if let Some(c) = self.kept().copies.into_iter().find(|c| c.id == id && c.server == from && c.file.is_file()) {
             return Ok(c.file);
         }
-        let server = self.server()?;
         if !self.far_change(|f| f.getting.insert(id.to_owned(), 0).is_none()) {
             return Err("That book is on its way already.".into());
         }
@@ -412,7 +481,9 @@ impl Library {
             true
         };
         server.fetch(id, &ready, &file, told).await?;
+        let from = server.known().id.clone();
         let copy = Copy {
+            server: from.clone(),
             id: id.to_owned(),
             title: about.title.clone(),
             author: about.author.clone(),
@@ -422,7 +493,7 @@ impl Library {
             ..Copy::default()
         };
         let kept = self.change(|k| {
-            k.copies.retain(|c| c.id != id);
+            k.copies.retain(|c| c.id != id || c.server != from);
             k.copies.push(copy);
         });
         if let Err(e) = kept {
@@ -454,11 +525,16 @@ impl Library {
 
     /// Deletes a copy. The notes on it stay, for when it comes back.
     pub fn drop_copy(&self, id: &str) -> Result<(), String> {
-        let Some(copy) = self.kept().copies.into_iter().find(|c| c.id == id) else { return Ok(()) };
+        let server = self.kept().server.map(|k| k.id).unwrap_or_default();
+        let found = self.kept().copies.into_iter().find(|c| c.id == id && c.server == server);
+        found.map_or(Ok(()), |c| self.drop_one(&c))
+    }
+
+    pub(crate) fn drop_one(&self, copy: &Copy) -> Result<(), String> {
         // What can't be deleted stays known, so that it still runs out.
         delete(&copy.file)?;
         self.change(|k| {
-            k.copies.retain(|c| c.id != id);
+            k.copies.retain(|c| c.file != copy.file);
             k.files.retain(|f| f.path != copy.file);
         })
     }
@@ -478,14 +554,15 @@ impl Library {
         if copy.may_read(Timestamp::now()) {
             return true;
         }
-        drop(self.far_sync().await);
+        drop(self.far_sync(false).await);
         self.copy_at(file).is_some_and(|c| c.may_read(Timestamp::now()))
     }
 
     /// Makes the place in one copy the same here and there.
     async fn agree(&self, server: &Server, id: &str) -> Result<(), ServerError> {
         let there = server.reached(id).await?;
-        let Some(copy) = self.kept().copies.into_iter().find(|c| c.id == id) else { return Ok(()) };
+        let from = server.known().id.clone();
+        let Some(copy) = self.kept().copies.into_iter().find(|c| c.id == id && c.server == from) else { return Ok(()) };
         let how = settle(&copy, there);
         let (ours, theirs) = match how {
             Settle::Nothing => return Ok(()),
@@ -498,7 +575,7 @@ impl Library {
         };
         let taken = matches!(how, Settle::Take(_));
         let kept = self.change(|k| {
-            let Some(c) = k.copies.iter_mut().find(|c| c.id == id) else { return };
+            let Some(c) = k.copies.iter_mut().find(|c| c.id == id && c.server == from) else { return };
             (c.ours, c.theirs) = (ours, theirs);
             if taken {
                 (c.at, c.done, c.moved) = (there.at, there.done, true);
@@ -511,51 +588,82 @@ impl Library {
         kept.map_err(ServerError::Disk)
     }
 
-    /// Renews the copies, deletes those the server took back, and makes the places the same. It says what the
-    /// person has to know. A server that is away is no problem: the copies are there for that.
-    pub async fn far_sync(&self) -> Result<String, String> {
-        let Ok(server) = self.server() else { return Ok(String::new()) };
+    /// Renews the copies of every server, deletes those a server took back, and makes the places the same. It says
+    /// what the person has to know. A server that is away is no problem: the copies are there for that. Only when
+    /// the person asked (`asked`) are they told that one couldn't be reached.
+    pub async fn far_sync(&self, asked: bool) -> Result<String, String> {
         let _one = self.link().syncing.lock().await;
-        let copies = self.kept().copies;
-        if copies.is_empty() {
-            return Ok(String::new());
-        }
-        let ids: Vec<String> = copies.iter().map(|c| c.id.clone()).collect();
-        let renewed = match server.renew(&ids).await {
-            Ok(renewed) => renewed,
-            Err(ServerError::Away) => return Ok(String::new()),
-            Err(e) => return Err(self.far_wrong(e).await),
-        };
-        let (mut gone, mut wrong) = (Vec::new(), Vec::new());
-        for (id, how) in renewed {
-            match how {
-                Renewed::Until(ends) => wrong.extend(
-                    self.change(|k| {
-                        if let Some(c) = k.copies.iter_mut().find(|c| c.id == id) {
-                            (c.ends, c.renewed) = (Some(ends), Some(Timestamp::now()));
+        let (mut gone, mut wrong, mut away) = (Vec::new(), Vec::new(), Vec::new());
+        let active = self.kept().server.map(|k| k.id);
+        for known in self.servers() {
+            let mine: Vec<Copy> = self.kept().copies.into_iter().filter(|c| c.server == known.id).collect();
+            let used = Some(&known.id) == active.as_ref();
+            if mine.is_empty() && !(asked && used) {
+                continue;
+            }
+            let name = if known.name.is_empty() { known.address.clone() } else { known.name.clone() };
+            let Some(server) = self.signed_in(known).await else {
+                wrong.push(format!("Connect to {name} again: the sign-in there has ended."));
+                continue;
+            };
+            let ids: Vec<String> = mine.iter().map(|c| c.id.clone()).collect();
+            let renewed = match server.renew(&ids).await {
+                Ok(renewed) => renewed,
+                Err(ServerError::Away) => {
+                    away.push(name);
+                    continue;
+                }
+                Err(e) if used => {
+                    wrong.push(self.far_wrong(e).await);
+                    continue;
+                }
+                Err(e) => {
+                    wrong.push(format!("{name}: {e}"));
+                    continue;
+                }
+            };
+            let from = server.known().id.clone();
+            for (id, how) in renewed {
+                match how {
+                    Renewed::Until(ends) => wrong.extend(
+                        self.change(|k| {
+                            if let Some(c) = k.copies.iter_mut().find(|c| c.id == id && c.server == from) {
+                                (c.ends, c.renewed) = (Some(ends), Some(Timestamp::now()));
+                            }
+                        })
+                        .err(),
+                    ),
+                    Renewed::Gone => {
+                        // It can't be read from now on, even if its file can't be deleted.
+                        let that = |c: &&mut Copy| c.id == id && c.server == from;
+                        wrong.extend(self.change(|k| k.copies.iter_mut().filter(that).for_each(|c| c.ends = None)).err());
+                        if let Some(c) = mine.iter().find(|c| c.id == id) {
+                            match self.drop_one(c) {
+                                Ok(()) => gone.push(c.title.clone()),
+                                Err(e) => wrong.push(e),
+                            }
                         }
-                    })
-                    .err(),
-                ),
-                Renewed::Gone => {
-                    // It can't be read from now on, even if its file can't be deleted.
-                    wrong.extend(self.change(|k| k.copies.iter_mut().filter(|c| c.id == id).for_each(|c| c.ends = None)).err());
-                    match self.drop_copy(&id) {
-                        Ok(()) => gone.extend(copies.iter().find(|c| c.id == id).map(|c| c.title.clone())),
-                        Err(e) => wrong.push(e),
+                    }
+                }
+            }
+            for c in self.kept().copies.into_iter().filter(|c| c.server == from) {
+                match self.agree(&server, &c.id).await {
+                    Ok(()) => {}
+                    Err(ServerError::Away) => {
+                        away.push(name.clone());
+                        break;
+                    }
+                    Err(e) => {
+                        wrong.push(format!("{name}: {e}"));
+                        break;
                     }
                 }
             }
         }
-        for c in self.kept().copies {
-            match self.agree(&server, &c.id).await {
-                Ok(()) => {}
-                Err(ServerError::Away) => break,
-                Err(e) => {
-                    wrong.push(self.far_wrong(e).await);
-                    break;
-                }
-            }
+        if asked {
+            wrong.extend(away.iter().map(|name| {
+                format!("{name} can't be reached. Check that it is on and that this device has a network. Copies that are here can be read.")
+            }));
         }
         if !wrong.is_empty() {
             return Err(wrong.join(" "));
@@ -591,5 +699,27 @@ mod tests {
     fn deleting_what_is_gone_is_no_problem() {
         assert_eq!(delete(&std::env::temp_dir().join("wittyreader-was-never-there")), Ok(()));
         assert!(delete(&std::env::temp_dir()).is_err(), "a folder isn't a copy");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a folder of modules: WITTYREADER_MODULES"]
+    async fn signing_out_of_one_server_deletes_only_its_copies() {
+        let modules = std::env::var("WITTYREADER_MODULES").expect("WITTYREADER_MODULES=<folder>");
+        let data = std::env::temp_dir().join(format!("wittyreader-servers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let (library, _) = Library::start(Path::new(&modules), &data).expect("the modules start");
+        let copies: Vec<Copy> = ["a", "b"]
+            .into_iter()
+            .map(|server| {
+                let file = data.join(format!("{server}.pdf"));
+                std::fs::write(&file, b"made up").expect("a copy");
+                Copy { server: server.into(), id: "1".into(), file, ..Copy::default() }
+            })
+            .collect();
+        library.change(|k| k.copies.clone_from(&copies)).expect("kept");
+        assert!(library.drop_copies("a").is_empty());
+        assert!(!copies[0].file.exists() && copies[1].file.exists());
+        assert_eq!(library.kept().copies, copies[1..]);
+        std::fs::remove_dir_all(data).expect("tidied");
     }
 }

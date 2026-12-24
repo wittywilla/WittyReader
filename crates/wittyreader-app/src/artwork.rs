@@ -22,6 +22,8 @@ struct Known {
     size: (u32, u32),
     /// It is as large as its file: reading it again gives no more.
     whole: bool,
+    /// Its own size, once it was read.
+    read: Option<(u16, u16)>,
     waits: bool,
 }
 
@@ -57,6 +59,11 @@ impl Artwork {
         again
     }
 
+    /// How large a picture that was read is.
+    pub fn size(&self, url: &str) -> Option<(u16, u16)> {
+        self.known.get(url).and_then(|k| k.read)
+    }
+
     /// Keeps a picture, and lets go of those seen longest ago when there are too many. One that can't be read
     /// stays known, so it isn't asked for on every frame.
     pub fn arrived(&mut self, url: &str, picture: Option<Decoded>) {
@@ -65,6 +72,7 @@ impl Artwork {
         let Some((picture, whole)) = picture else { return };
         known.bytes = usize::from(picture.width()) * usize::from(picture.height()) * 4;
         known.whole = whole;
+        known.read = Some((picture.width(), picture.height()));
         self.pictures.insert(url, picture);
         self.let_go();
     }
@@ -98,6 +106,22 @@ impl Artwork {
 
 /// Reads a picture no larger than it is shown.
 pub fn decode(bytes: &[u8], size: (u32, u32)) -> Option<Decoded> {
+    decode_in(bytes, size, None)
+}
+
+/// Gives a page its paper's colours: what is white becomes the ground, what is black the words, and what is
+/// between lies between them by how light it was.
+fn recolour(rgba: &mut [u8], (ground, words): ([u8; 3], [u8; 3])) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        let light = (u32::from(pixel[0]) * 54 + u32::from(pixel[1]) * 183 + u32::from(pixel[2]) * 19) >> 8;
+        for (channel, (g, w)) in pixel.iter_mut().zip(ground.into_iter().zip(words)) {
+            *channel = ((u32::from(g) * light + u32::from(w) * (255 - light)) / 255) as u8;
+        }
+    }
+}
+
+/// The same, in the colours of a paper.
+pub fn decode_in(bytes: &[u8], size: (u32, u32), paper: Option<([u8; 3], [u8; 3])>) -> Option<Decoded> {
     let mut reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = Limits::default();
     (limits.max_image_width, limits.max_image_height) = (Some(LARGEST), Some(LARGEST));
@@ -108,7 +132,10 @@ pub fn decode(bytes: &[u8], size: (u32, u32)) -> Option<Decoded> {
     let by = (size.0 as f32 / w).max(size.1 as f32 / h).max(1.0 / w.min(h));
     let small: DynamicImage =
         if by < 1.0 { picture.resize_exact((w * by).ceil() as u32, (h * by).ceil() as u32, FilterType::CatmullRom) } else { picture };
-    let rgba = small.into_rgba8();
+    let mut rgba = small.into_rgba8();
+    if let Some(paper) = paper {
+        recolour(&mut rgba, paper);
+    }
     Pictures::from_rgba(rgba.width(), rgba.height(), &rgba).map(|p| (p, by >= 1.0))
 }
 
@@ -127,5 +154,8 @@ mod tests {
         art.arrived("a", None);
         assert!(!art.showing("a", (200, 200)), "one that can't be read isn't asked for again");
         assert!(decode(b"no picture", (10, 10)).is_none());
+        let mut pixels = [255, 255, 255, 255, 0, 0, 0, 255];
+        recolour(&mut pixels, ([0, 0, 0], [200, 200, 200]));
+        assert_eq!(pixels, [0, 0, 0, 255, 200, 200, 200, 255]);
     }
 }

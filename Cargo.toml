@@ -13,6 +13,7 @@ publish = false
 [workspace.dependencies]
 witty-api = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8a25ef5127c31ab51620dca1ccc5d02b42d480af" }
 witty-app = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8a25ef5127c31ab51620dca1ccc5d02b42d480af", features = ["server"] }
+witty-host = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8a25ef5127c31ab51620dca1ccc5d02b42d480af" }
 witty-credits = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8a25ef5127c31ab51620dca1ccc5d02b42d480af" }
 witty-screens = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8a25ef5127c31ab51620dca1ccc5d02b42d480af" }
 witty-screens-text = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "8a25ef5127c31ab51620dca1ccc5d02b42d480af" }

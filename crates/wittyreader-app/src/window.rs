@@ -91,7 +91,12 @@ pub struct Window {
     locale: String,
     /// The system's voice, once something was read aloud.
     speaker: Option<Box<dyn Speaker>>,
+    /// What the person is using now.
+    held: witty_shell::Hand,
 }
+
+#[cfg(test)]
+mod look;
 
 fn space(v: &Viewport) -> Space {
     Space {
@@ -160,6 +165,7 @@ impl Window {
             waiting: Vec::new(),
             locale: sys_locale::get_locale().unwrap_or_else(|| "en".into()),
             speaker: None,
+            held: witty_shell::Hand::Pointer,
         }
     }
 
@@ -362,13 +368,14 @@ impl Window {
         self.hush();
         if let Some(library) = &self.library {
             library.reached(&book.file, book.book());
-            if let Err(e) = library.change(|_| {}) {
+            library.remember_place(&book.file, book.book().place().0);
+            if let Err(e) = library.change(|k| book.keep(k)) {
                 self.say(e, true, ask);
             }
         }
         self.read_notes(Some(library::key(&book.file)));
         if let (Some(work), Some(library)) = (&self.work, self.library.clone().filter(|l| l.copy_at(&book.file).is_some())) {
-            work.alter(async move { library.far_sync().await });
+            work.alter(async move { library.far_sync(false).await });
         }
         ask.title("WittyReader");
         ask.refresh();
@@ -397,6 +404,9 @@ impl Window {
         if let Some(library) = &self.library {
             let kept = library.change(how);
             self.shelf.kept = library.kept();
+            if let Some(book) = &mut self.reading {
+                book.settings(&self.shelf.kept);
+            }
             if let Err(e) = kept {
                 self.say(e, true, ask);
             }
@@ -464,27 +474,35 @@ impl Window {
                     self.say(format!("The folder can't be opened: {e}"), true, ask);
                 }
             }
-            "exportNotes" | "exportBook" | "backup" => {
-                let only = book.as_ref().map(|b| b.key.clone()).filter(|_| op == "exportBook");
-                let name =
-                    book.as_ref().filter(|_| op == "exportBook").map_or("Notes".to_owned(), |b| format!("{} notes", file_name(&b.title)));
-                let backup = op == "backup";
+            "exportNotes" | "exportBook" | "exportBookFile" | "backup" => {
+                let one = matches!(op, "exportBook" | "exportBookFile");
+                let only = book.as_ref().map(|b| b.key.clone()).filter(|_| one);
+                let name = book.as_ref().filter(|_| one).map_or("Notes".to_owned(), |b| format!("{} notes", file_name(&b.title)));
+                // What the page of notes shows is what is written out.
+                let asked = self.trail.last().filter(|_| op == "exportNotes").map(|e| pages::split(&e.route).1).unwrap_or_default();
+                let meanings = self.shelf.kept.meanings.clone();
+                let file = matches!(op, "backup" | "exportBookFile");
                 if let Some(work) = &self.work {
                     work.start(async move {
-                        if backup {
-                            return match library.backup().await {
-                                Ok(bytes) => Done::Save("WittyReader notes.json".into(), bytes),
+                        if file {
+                            return match library.backup(only.as_deref()).await {
+                                Ok(bytes) => {
+                                    let name = if only.is_some() { format!("{name}.json") } else { "WittyReader notes.json".into() };
+                                    Done::Save(name, bytes)
+                                }
                                 Err(e) => Done::Say(Err(e)),
                             };
                         }
                         let all = library.read_notes(only.as_deref()).await;
-                        if all.is_empty() {
+                        let shown = notes::filtered(&all, &asked);
+                        if shown.is_empty() {
                             return Done::Say(Ok("There are no notes to export yet.".into()));
                         }
-                        Done::Save(format!("{name}.md"), notes::markdown(&all).into_bytes())
+                        Done::Save(format!("{name}.md"), notes::markdown(shown, &meanings).into_bytes())
                     });
                 }
             }
+            "colours" => self.go("/page/wittyreader-colours", ask),
             "importNotes" => {
                 let Some(file) = self.choose("Bring in notes").add_filter("Notes from WittyReader", &["json"]).pick_file() else { return };
                 work(
@@ -524,6 +542,15 @@ impl Window {
                         "letters" => style(&mut k.books.letters, value),
                         "margins" => style(&mut k.books.margins, value),
                         "lines" => style(&mut k.books.lines, value),
+                        meaning if meaning.starts_with("meaning-") => {
+                            let colour = meaning["meaning-".len()..].to_owned();
+                            let words: String = value.trim().chars().take(40).collect();
+                            if words.is_empty() {
+                                k.meanings.remove(&colour);
+                            } else {
+                                k.meanings.insert(colour, words);
+                            }
+                        }
                         "voiceSpeed" => k.voice.speed = value.parse::<f32>().map_or(1.0, |n| (n / 100.0).clamp(0.5, 2.5)),
                         "textSize" => k.text_size = value.parse::<f32>().map_or(1.0, |n| (n / 100.0).clamp(0.6, 2.5)),
                         name => match name.strip_prefix("voice-") {
@@ -549,17 +576,26 @@ impl Window {
             }
             "serverPair" => self.far(|l| async move { l.far_pair().await }),
             "serverCancel" => library.far_cancel(),
+            "serverAdd" => library.far_add(),
+            "serverUse" => {
+                let id = given("id");
+                self.far(|l| async move {
+                    l.far_use(&id).await;
+                    l.far_look("", "").await;
+                });
+            }
             "serverMore" => self.far(|l| async move { l.far_more().await }),
             "serverLeave" => work(self, Box::pin(async move { library.far_leave().await })),
             "serverSync" => work(
                 self,
                 Box::pin(async move {
-                    let words = library.far_sync().await?;
+                    let words = library.far_sync(true).await?;
                     Ok(if words.is_empty() { "The copies and your places are as the server has them.".into() } else { words })
                 }),
             ),
             "serverRead" => {
-                let copy = self.shelf.kept.copies.iter().find(|c| c.id == item).map(|c| c.file.clone());
+                let used = self.shelf.kept.server.as_ref().map(|k| k.id.clone()).unwrap_or_default();
+                let copy = self.shelf.kept.copies.iter().find(|c| c.id == item && c.server == used).map(|c| c.file.clone());
                 match (copy, &self.work) {
                     (Some(file), _) => self.open(file),
                     (None, Some(work)) => {
@@ -795,11 +831,33 @@ impl Window {
                     });
                 }
             }
+            Asks::Keep => self.keep_reading(ask),
+            Asks::Letters(name) => self.change(|k| style(&mut k.books.letters, name), ask),
+            Asks::Second => self.second_copy(),
             Asks::Speed(by) => {
                 self.change(|k| k.voice.speed = ((k.voice.speed + by) * 10.0).round().clamp(5.0, 25.0) / 10.0, ask);
                 let again = self.reading.as_mut().map_or(Asks::Nothing, Reading::again);
                 self.asks(again, ask);
             }
+        }
+    }
+
+    /// Keeps what was chosen and learned in the open book.
+    fn keep_reading(&mut self, ask: &mut Ask) {
+        let Some(book) = self.reading.take() else { return };
+        self.change(|k| book.keep(k), ask);
+        self.reading = Some(book);
+    }
+
+    /// A second copy of the open book, to draw the right page of two.
+    fn second_copy(&self) {
+        let look = self.look(true);
+        if let (Some(book), Some(work), Some(library)) = (&self.reading, &self.work, self.library.clone()) {
+            let file = book.file.clone();
+            work.start(async move {
+                let opened = library.reader().open(&file, &look).await.map(Box::new).map_err(|p| said(&p));
+                Done::Second(file, opened)
+            });
         }
     }
 
@@ -881,7 +939,13 @@ impl Window {
                         self.close_book(ask);
                         let key = library::key(&file);
                         let author = self.shelf.book(&key).map(|b| b.author.clone()).unwrap_or_default();
-                        let mut book = Reading::new(file, author, *opened);
+                        let Some(library) = self.library.clone() else { return };
+                        let print = library.print(&file).map(|(print, _)| print).unwrap_or_default();
+                        let mut book = Reading::new(file, author, *opened, &library, &self.shelf.kept, print);
+                        if let Some(work) = &self.work {
+                            book.count(work);
+                        }
+                        book.holds(self.held);
                         ask.title(format!("{} – WittyReader", book.title()));
                         if let (Some(mark), Some(work)) = (self.mark.take(), &self.work) {
                             book.show(mark, work);
@@ -911,9 +975,32 @@ impl Window {
                 }
             }
             Done::Answer(id, done) => self.answered(id, *done, ask),
+            Done::Paired(how) => {
+                if let Some(book) = &mut self.reading {
+                    let asks = book.paired(how);
+                    self.asks(asks, ask);
+                }
+            }
+            Done::Second(file, opened) => {
+                if let (Some(book), Ok(opened)) = (self.reading.as_mut().filter(|b| b.file == file), opened) {
+                    book.second(opened.book);
+                }
+            }
+            Done::Note(to, words) => {
+                if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
+                    book.noted(to, words, work);
+                }
+            }
+            Done::Counted(all) => {
+                if let Some(book) = &mut self.reading {
+                    book.counted(all);
+                }
+            }
+            Done::Nothing => {}
             Done::Turned(how) => {
+                let look = self.look(true);
                 if let (Some(book), Some(library), Some(work)) = (&mut self.reading, &self.library, &self.work) {
-                    let asks = book.turned(how, library, work, ask);
+                    let asks = book.turned(how, library, work, &look, ask);
                     self.asks(asks, ask);
                 }
             }
@@ -929,8 +1016,8 @@ impl Window {
                 }
             }
             Done::Marked(how) => {
-                if let Some(book) = &mut self.reading {
-                    book.marked();
+                if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
+                    book.marked(work);
                 }
                 match how {
                     Ok(words) if words.is_empty() => {}
@@ -1097,7 +1184,11 @@ impl App for Window {
             parts::message(v.size, text, &self.skin, letters, "WittyReader can't start", problem)
         } else if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
             let mut around = Around { viewport: v, look: &look, theme: &self.theme, skin: &self.skin, work, art: &mut self.art };
-            book.scene(&mut around, before, text)
+            let scene = book.scene(&mut around, before, text);
+            if matches!(book.wants(work, &look), Asks::Second) {
+                self.second_copy();
+            }
+            scene
         } else {
             self.page_scene(v, before, text)
         };
@@ -1147,6 +1238,11 @@ impl App for Window {
         }
     }
 
+    fn in_hand(&mut self, hand: witty_shell::Hand) -> bool {
+        self.held = hand;
+        self.reading.as_mut().is_some_and(|book| book.holds(hand))
+    }
+
     fn focused(&mut self, scene: &Scene, id: NodeId) -> bool {
         self.focused = Some(id);
         if self.reading.is_some() {
@@ -1189,8 +1285,9 @@ impl App for Window {
     }
 
     fn grabbed(&mut self, id: NodeId, x: f32, y: f32, done: bool, ask: &mut Ask) {
+        let look = self.look(true);
         if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
-            book.grabbed(id, x, y, done, work, ask);
+            book.grabbed(id, x, y, done, work, &look, ask);
         }
     }
 
@@ -1203,9 +1300,10 @@ impl App for Window {
     }
 
     fn wheeled(&mut self, dx: f32, dy: f32, ask: &mut Ask) -> bool {
+        let look = self.look(true);
         let (Some(book), Some(work)) = (&mut self.reading, &self.work) else { return false };
         ask.refresh();
-        book.wheeled(dx, dy, work)
+        book.wheeled(dx, dy, work, &look)
     }
 
     fn pictures(&mut self) -> &mut Pictures {
@@ -1231,8 +1329,9 @@ impl App for Window {
         ask.refresh();
         match action {
             Action::Control { node, part } if node == parts::READ => {
+                let look = self.look(true);
                 if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
-                    let asks = book.press(&part, work, ask);
+                    let asks = book.press(&part, work, &look, ask);
                     self.asks(asks, ask);
                 }
             }
@@ -1307,8 +1406,9 @@ impl App for Window {
             },
             _ => {}
         }
+        let look = self.look(true);
         if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
-            let Some(asks) = book.event(&event, self.focused, work, ask) else { return false };
+            let Some(asks) = book.event(&event, self.focused, work, &look, ask) else { return false };
             self.asks(asks, ask);
             return true;
         }
@@ -1368,8 +1468,14 @@ impl App for Window {
         if let Some(library) = &self.library {
             if let Some(book) = &self.reading {
                 library.reached(&book.file, book.book());
+                library.remember_place(&book.file, book.book().place().0);
             }
-            if let Err(e) = library.change(|k| k.window = Some(window)) {
+            if let Err(e) = library.change(|k| {
+                k.window = Some(window);
+                if let Some(book) = &self.reading {
+                    book.keep(k);
+                }
+            }) {
                 log::error!("{e}");
             }
             if let Some(work) = &self.work {

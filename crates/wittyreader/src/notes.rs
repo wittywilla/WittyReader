@@ -6,7 +6,7 @@
 
 use jiff::{Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
-use std::fmt::Write as _;
+use std::{collections::BTreeMap, fmt::Write as _};
 use witty_app::Mark;
 
 /// What a file of notes says it is.
@@ -25,6 +25,46 @@ pub struct Note {
     pub author: String,
     /// What was written.
     pub mark: Mark,
+    /// The heading of the chapter it is in, where the book names its chapters.
+    pub heading: String,
+    /// The book is made of pictures: it has pages, not parts.
+    pub pages: bool,
+}
+
+impl Note {
+    /// Where in its book it is, in words.
+    pub fn place(&self) -> String {
+        let n = self.mark.chapter + 1;
+        if self.pages { format!("page {n}") } else { format!("part {n}") }
+    }
+
+    /// The colour of a highlight, by its name.
+    pub fn colour(&self) -> &str {
+        match self.mark.color.as_str() {
+            "" if self.mark.kind == "highlight" => "yellow",
+            colour => colour,
+        }
+    }
+}
+
+/// What the colours of highlights mean to the person, by their names.
+pub type Meanings = BTreeMap<String, String>;
+
+/// The notes a page shows for what it was asked: the words looked for, the kind, the colour, whether something was
+/// written, and the book. A missing or empty value asks nothing.
+pub fn filtered<'n>(all: &'n [Note], asked: &BTreeMap<String, String>) -> Vec<&'n Note> {
+    let given = |k: &str| asked.get(k).map_or("", String::as_str);
+    let (words, what, colour, of, key) = (given("search").to_lowercase(), given("what"), given("colour"), given("of"), given("key"));
+    let written = !given("written").is_empty();
+    all.iter()
+        .filter(|n| (key.is_empty() || n.key == key) && (of.is_empty() || n.key == of))
+        .filter(|n| (what.is_empty() || n.mark.kind == what) && (colour.is_empty() || n.colour() == colour))
+        .filter(|n| !written || !n.mark.note.trim().is_empty())
+        .filter(|n| {
+            let text = format!("{} {} {}", n.mark.quote, n.mark.note, n.title).to_lowercase();
+            words.split_whitespace().all(|w| text.contains(w))
+        })
+        .collect()
 }
 
 /// The book of some notes, in a file of them.
@@ -108,21 +148,30 @@ fn plain(words: &str) -> String {
     out
 }
 
-/// Notes as Markdown, book by book. They have to be in the order of their books.
-pub fn markdown(notes: &[Note]) -> String {
+/// Notes as Markdown, book by book and chapter by chapter. They have to be in the order of their books.
+pub fn markdown<'n>(notes: impl IntoIterator<Item = &'n Note>, meanings: &Meanings) -> String {
     let mut out = String::new();
-    let mut last = "";
+    let (mut book, mut heading) = ("", String::new());
     for n in notes {
-        if n.key != last {
-            last = &n.key;
+        if n.key != book {
+            book = &n.key;
+            heading.clear();
             let _ = write!(out, "{}# {}\n\n", if out.is_empty() { "" } else { "\n" }, plain(&n.title));
             if !n.author.is_empty() {
                 let _ = write!(out, "{}\n\n", plain(&n.author));
             }
         }
+        // A book that names no chapters is headed by where its notes are.
+        let now = if n.heading.is_empty() || n.pages { capital(&n.place()) } else { n.heading.clone() };
+        if now != heading {
+            let _ = write!(out, "## {}\n\n", plain(&now));
+            heading = now;
+        }
         let when = made(&n.mark).map(|t| format!(", {}", day(t))).unwrap_or_default();
-        let _ = write!(out, "**{}**, part {}{when}\n\n", called(&n.mark), n.mark.chapter + 1);
-        if !n.mark.quote.trim().is_empty() {
+        let meaning = meanings.get(n.colour()).filter(|m| !m.is_empty() && n.mark.kind == "highlight");
+        let meaning = meaning.map(|m| format!(" ({})", plain(m))).unwrap_or_default();
+        let _ = write!(out, "**{}**{meaning}, {}{when}\n\n", called(&n.mark), n.place());
+        if !n.mark.quote.trim().is_empty() && n.mark.kind != "ink" {
             let _ = write!(out, "> {}\n\n", plain(&n.mark.quote));
         }
         for line in n.mark.note.lines().filter(|l| !l.trim().is_empty()) {
@@ -130,6 +179,11 @@ pub fn markdown(notes: &[Note]) -> String {
         }
     }
     out
+}
+
+fn capital(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
 /// A quote with where it is from.
@@ -144,14 +198,25 @@ mod tests {
 
     fn note(kind: &str, quote: &str, words: &str) -> Note {
         let mark = Mark { kind: kind.into(), quote: quote.into(), note: words.into(), ..Mark::default() };
-        Note { key: "a".into(), title: "A made-up book".into(), author: "A. Nobody".into(), mark }
+        let (heading, pages) = ("The lamp".into(), false);
+        Note { key: "a".into(), title: "A made-up book".into(), author: "A. Nobody".into(), mark, heading, pages }
     }
 
     #[test]
     fn markdown_says_each_book_once_and_keeps_words_plain() {
-        let out = markdown(&[note("highlight", "a *star*", ""), note("highlight", "b", "mine")]);
-        assert_eq!(out.matches("# A made-up book").count(), 1);
-        assert!(out.contains("> a \\*star\\*") && out.contains("**Note**, part 1") && out.contains("mine"));
+        let meanings = Meanings::from([("yellow".to_owned(), "To come back to".to_owned())]);
+        let out = markdown(&[note("highlight", "a *star*", ""), note("highlight", "b", "mine")], &meanings);
+        assert_eq!(out.matches("\n# A made-up book").count() + usize::from(out.starts_with("# A made-up book")), 1);
+        assert_eq!(out.matches("## The lamp").count(), 1);
+        assert!(out.contains("> a \\*star\\*") && out.contains("**Note** (To come back to), part 1") && out.contains("mine"));
+    }
+
+    #[test]
+    fn notes_are_filtered_as_the_page_asks() {
+        let all = [note("highlight", "a lamp", ""), note("bookmark", "a door", "there")];
+        let ask = |k: &str, v: &str| filtered(&all, &BTreeMap::from([(k.to_owned(), v.to_owned())])).len();
+        assert_eq!((ask("what", "bookmark"), ask("colour", "yellow"), ask("written", "1"), ask("search", "LAMP")), (1, 1, 1, 1));
+        assert_eq!((ask("key", "b"), ask("what", "")), (0, 2));
     }
 
     #[test]

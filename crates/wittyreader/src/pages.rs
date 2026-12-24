@@ -38,7 +38,8 @@ pub const SERVER: &str = "/page/wittyreader-server";
 /// Reading aloud.
 pub const VOICE: &str = "/page/wittyreader-voice";
 
-const SOURCES: [&str; 14] = [
+const SOURCES: [&str; 15] = [
+    "colours",
     "reading",
     "books",
     "groups",
@@ -54,7 +55,9 @@ const SOURCES: [&str; 14] = [
     "server-books",
     "about-remote",
 ];
-const COMMANDS: [&str; 25] = [
+const COMMANDS: [&str; 29] = [
+    "exportBookFile",
+    "colours",
     "addFiles",
     "addFolder",
     "removeFolder",
@@ -80,6 +83,8 @@ const COMMANDS: [&str; 25] = [
     "serverGet",
     "serverStop",
     "serverDrop",
+    "serverAdd",
+    "serverUse",
 ];
 
 /// Who a page is drawn for: the window, and what the person asked of their system.
@@ -232,14 +237,24 @@ fn card(b: &Shown, action: Action) -> Item {
     if b.missing {
         item.trailing = "Not found".into();
     }
+    // Under a title stands who wrote it: what kind of book it is is then said beside it.
+    if !b.author.is_empty() {
+        item.badges = vec![format_name(b.format).into()];
+    }
     if !b.picture.is_empty() {
         item.images.insert("poster".into(), b.picture.clone());
     }
     item
 }
 
+/// The copies of the server in use.
+fn used(shelf: &Shelf) -> impl Iterator<Item = &crate::kept::Copy> {
+    let server = shelf.kept.server.as_ref().map(|k| k.id.as_str()).unwrap_or_default();
+    shelf.kept.copies.iter().filter(move |c| c.server == server)
+}
+
 fn far_card(shelf: &Shelf, b: &Remote) -> Item {
-    let here = shelf.kept.copies.iter().any(|c| c.id == b.id);
+    let here = used(shelf).any(|c| c.id == b.id);
     let mut item = Item {
         id: b.id.clone(),
         kind: "book".into(),
@@ -280,6 +295,9 @@ fn server_page(shelf: &Shelf) -> Vec<Section> {
                 s.push(busy("Looking for it…"));
             }
             s.push(filled("address", "List", json!({}), "server"));
+            if far.adding {
+                s.push(row("tools", vec![button("cancel", "Cancel", "close", "serverCancel", false)]));
+            }
         }
         Step::Found(k) => {
             s.push(section("found", "Notice", json!({"tone": "success", "title": known(k), "text": "Is this your server? The short key below is shown in its settings too: the two are the same when nobody is in between."})));
@@ -395,6 +413,7 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>) -> Option
         "notes" => {
             let tools = vec![
                 button("export", "Export as Markdown", "share", "exportNotes", false),
+                button("colours", "Colour meanings", "settings", "colours", false),
                 button("backup", "Save a backup", "share", "backup", false),
                 button("import", "Bring in notes", "plus", "importNotes", false),
             ];
@@ -427,6 +446,15 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>) -> Option
                 s.push(section("missing", "Notice", json!({"tone": "warning", "title": "The file can't be found", "text": words})));
             }
             s.push(filled("facts", "List", json!({"title": "About this file"}), "about-book"));
+            if shelf.notes.iter().any(|n| n.key == b.key) {
+                s.push(row(
+                    "out",
+                    vec![
+                        button("markdown", "Export these notes as Markdown", "share", "exportBook", false),
+                        button("json", "Save them as a file for another device", "share", "exportBookFile", false),
+                    ],
+                ));
+            }
             s.push(filled("notes", "List", json!({"title": "Your notes", "emptyText": "Nothing is written in this one yet."}), "notes"));
             (b.title.clone(), "book", s)
         }
@@ -452,6 +480,13 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>) -> Option
                 text("why", "A theme is a ZIP file that sets colours, sizes and letters. Nothing in one can run."),
             ];
             ("How it looks".into(), "settings", s)
+        }
+        "colours" => {
+            let s = vec![
+                text("lead", "Say what each colour of a highlight is for. It is shown where you choose a colour, and in your notes."),
+                filled("rows", "List", json!({}), "colours"),
+            ];
+            ("Highlight colours".into(), "settings", s)
         }
         "voice" => {
             let s = vec![
@@ -631,12 +666,14 @@ impl Data<'_> {
     }
 
     fn notes(&self) -> Vec<Item> {
-        let (words, what, colour, of) = (self.given("search"), self.given("what"), self.given("colour"), self.given("of"));
         let key = self.given("key");
         let one = |n: &Note| {
             let m = &n.mark;
             let quote = if m.quote.trim().is_empty() { notes::called(m).to_owned() } else { m.quote.trim().chars().take(300).collect() };
-            let place = format!("{}, part {}", notes::called(m), m.chapter + 1);
+            let heading = if n.heading.is_empty() || n.pages { String::new() } else { format!("{}, ", n.heading) };
+            let meaning = self.shelf.kept.meanings.get(n.colour()).filter(|w| !w.is_empty() && m.kind == "highlight");
+            let kind = meaning.map_or_else(|| notes::called(m).to_owned(), |w| format!("{} ({w})", notes::called(m)));
+            let place = format!("{kind}, {heading}{}", n.place());
             let from = if key.is_empty() { format!("{}. {place}", n.title) } else { place };
             let under = if m.note.is_empty() { from } else { format!("{}. {from}", m.note.trim()) };
             let id = format!("{}-{}", n.key, m.id);
@@ -647,18 +684,22 @@ impl Data<'_> {
                 ..line(&id, mark_icon(&m.kind), &quote, &under, Some(open))
             }
         };
-        let of_colour =
-            |m: &witty_app::Mark| if m.kind == "highlight" && m.color.is_empty() { "yellow".to_owned() } else { m.color.clone() };
-        self.shelf
-            .notes
+        notes::filtered(&self.shelf.notes, self.params).into_iter().map(one).collect()
+    }
+
+    fn colours(&self) -> Vec<Item> {
+        COLOURS
             .iter()
-            .filter(|n| key.is_empty() || n.key == key)
-            .filter(|n| of.is_empty() || n.key == of)
-            .filter(|n| what.is_empty() || n.mark.kind == what)
-            .filter(|n| colour.is_empty() || of_colour(&n.mark) == colour)
-            .filter(|n| self.given("written").is_empty() || !n.mark.note.trim().is_empty())
-            .filter(|n| words.is_empty() || fits(words, &[&n.mark.quote, &n.mark.note, &n.title]))
-            .map(one)
+            .map(|(name, label, _)| {
+                let control = Control {
+                    kind: "field".into(),
+                    value: Some(self.shelf.kept.meanings.get(*name).cloned().unwrap_or_default().into()),
+                    placeholder: "What it means to you".into(),
+                    max_length: 40,
+                    ..Control::default()
+                };
+                set(&format!("meaning-{name}"), label, "", control)
+            })
             .collect()
     }
 
@@ -690,7 +731,7 @@ impl Data<'_> {
     fn remote(&self) -> Option<Remote> {
         let id = self.given("id");
         let copy = || {
-            let c = self.shelf.kept.copies.iter().find(|c| c.id == id)?;
+            let c = used(self.shelf).find(|c| c.id == id)?;
             Some(Remote { id: c.id.clone(), title: c.title.clone(), read: c.done, ..Remote::default() })
         };
         self.shelf.far.books.iter().find(|b| b.id == id).cloned().or_else(copy)
@@ -700,7 +741,7 @@ impl Data<'_> {
         let Some(b) = self.remote() else { return Vec::new() };
         let kind = if b.kind == "comic" { "Comic" } else { "Book" };
         let mut out = vec![line("kind", "book", kind, if b.read { "Finished" } else { "" }, None)];
-        if let Some(c) = self.shelf.kept.copies.iter().find(|c| c.id == b.id) {
+        if let Some(c) = used(self.shelf).find(|c| c.id == b.id) {
             if !c.author.is_empty() {
                 out.push(line("author", "collection", &c.author, "", None));
             }
@@ -740,7 +781,7 @@ impl Data<'_> {
             }
             Step::Found(_) | Step::Code(..) => Vec::new(),
             Step::In(k) | Step::Lost(k) => {
-                let copies = self.shelf.kept.copies.len();
+                let copies = used(self.shelf).count();
                 let count = match copies {
                     0 => "No copies on this device yet".to_owned(),
                     1 => "1 copy on this device".to_owned(),
@@ -758,6 +799,15 @@ impl Data<'_> {
                     ));
                 }
                 out.push(line("leave", "signout", "Sign out", "", Some(asked(command("serverLeave"), question))));
+                for other in &self.shelf.kept.others {
+                    let title = format!("Use {}", if other.name.is_empty() { &other.address } else { &other.name });
+                    let under = format!("{} at {}", other.person, other.address);
+                    let to = command("serverUse").with("id", other.id.as_str());
+                    out.push(line(&format!("other-{}", other.id), "devices", &title, &under, Some(to)));
+                }
+                if self.shelf.kept.others.len() + 1 < crate::server::MOST_SERVERS {
+                    out.push(line("add", "plus", "Add another server", "", Some(command("serverAdd"))));
+                }
                 out
             }
         }
@@ -802,11 +852,19 @@ impl Data<'_> {
             line("folders", "folder", "Folders", "Where the app looks for books", go("/page/wittyreader-folders")),
             line("look", "settings", "How it looks", "Look and theme, and the words of books", go("/page/wittyreader-look")),
             line("voice", "mic", "Reading aloud", "The voice, and how fast", go(VOICE)),
+            line("colours", "list", "Highlight colours", "What each colour means to you", go("/page/wittyreader-colours")),
             line("server", "devices", "Your server", "Read the books of a WittyMediaServer of your own", go(SERVER)),
         ];
         for (i, name) in self.shelf.modules.iter().enumerate() {
             out.push(line(&format!("module{i}"), "settings", name, "How it reads", go(&format!("/module/{i}"))));
         }
+        let (copies, other) = self.shelf.storage;
+        let taken = format!(
+            "{} of copies from your server, {} of notes, settings and covers. Your own books stay where they are.",
+            size(copies),
+            size(other)
+        );
+        out.push(line("storage", "download", "Space this app takes", &taken, None));
         out.push(line("about", "info", "About WittyReader", "", go("/page/wittyreader-about")));
         out
     }
@@ -902,6 +960,16 @@ impl Data<'_> {
     }
 }
 
+/// A number of bytes as people read it.
+fn size(bytes: u64) -> String {
+    match bytes {
+        0 => "nothing".into(),
+        b if b < 1_000_000 => format!("{} KB", b.div_ceil(1000)),
+        b if b < 1_000_000_000 => format!("{:.1} MB", b as f64 / 1e6),
+        b => format!("{:.1} GB", b as f64 / 1e9),
+    }
+}
+
 fn mark_icon(kind: &str) -> &'static str {
     match kind {
         "bookmark" => "star",
@@ -918,6 +986,7 @@ impl Resolver for Data<'_> {
             "books" => self.books(),
             "groups" => self.groups(req.source.text("by")),
             "notes" => self.notes(),
+            "colours" => self.colours(),
             "about-book" => self.about_book(),
             "folders" => self.folders(),
             "settings" => self.settings(),
@@ -953,7 +1022,7 @@ impl Resolver for Data<'_> {
                 c.item.clone_from(&b.id);
                 c
             };
-            let here = self.shelf.kept.copies.iter().any(|c| c.id == b.id);
+            let here = used(self.shelf).any(|c| c.id == b.id);
             let way = self.shelf.far.getting.contains_key(&b.id);
             let mut item = far_card(self.shelf, &b);
             item.actions = match (here, way) {
@@ -1015,7 +1084,13 @@ impl Resolver for Data<'_> {
                     "Type",
                     vec![option("highlight", "Highlights and notes"), option("bookmark", "Bookmarks"), option("ink", "Drawings")],
                 ),
-                "colour" => facet(id, "Colour", COLOURS.iter().map(|(id, name, _)| option(id, name)).collect()),
+                "colour" => {
+                    let named = |(colour, name, _): &(&str, &str, &str)| {
+                        let meaning = self.shelf.kept.meanings.get(*colour).filter(|w| !w.is_empty());
+                        option(colour, &meaning.map_or_else(|| (*name).to_owned(), |w| format!("{name}: {w}")))
+                    };
+                    facet(id, "Colour", COLOURS.iter().map(named).collect())
+                }
                 "written" => facet(id, "Words", vec![option("1", "Only with your own words")]),
                 "of" => {
                     let mut books: Vec<EnumOption> = Vec::new();

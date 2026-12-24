@@ -7207,6 +7207,7 @@ name = "wittyreader"
 version = "0.10.0-alpha"
 dependencies = [
  "crc32fast",
+ "html5ever",
  "jiff",
  "log",
  "miniz_oxide 0.9.1",
@@ -7218,6 +7219,7 @@ dependencies = [
  "witty-api",
  "witty-app",
  "witty-credits",
+ "witty-host",
  "witty-screens",
  "witty-screens-text",
  "zip",
@@ -7230,6 +7232,7 @@ dependencies = [
  "image",
  "log",
  "open",
+ "percent-encoding",
  "rfd",
  "serde",
  "serde_json",
