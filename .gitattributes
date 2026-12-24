@@ -1,0 +1,2 @@
+# The packed dictionary: bytes, never text.
+*.wittydict binary
