@@ -681,7 +681,7 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>, tv: bool)
             let s = vec![
                 text("lead", "The app wears this theme while you make it, so you see every change at once."),
                 filled("rows", "List", json!({}), "theme"),
-                row("tools", vec![button("send", "Save as a file", "download", "exportTheme", false), remove]),
+                row("tools", vec![button("send", "Save as a file", "download", "exportTheme", true), remove]),
             ];
             ("Your theme".into(), "sparkles", s)
         }
@@ -1087,7 +1087,7 @@ impl Data<'_> {
         let mut all: Vec<&Known> = std::iter::once(now).chain(others).collect();
         all.sort_by_key(|k| (called_server(k).to_lowercase(), k.id.clone()));
         let one = |k: &&Known| EnumOption { hint: format!("{} at {}", k.person, plain(&k.address)), ..option(&k.id, called_server(k)) };
-        let under = format!("You are connected to {}", all.len());
+        let under = format!("One of your {} servers", all.len());
         vec![set("server", "Server", &under, select(&now.id, all.iter().map(one).collect()))]
     }
 
@@ -1104,16 +1104,16 @@ impl Data<'_> {
         let question = "Delete every copy from your servers? The books stay on the servers, and your notes and places stay here.";
         let drop = (copies > 0).then(|| asked(command("dropCopies"), question.into()));
         let held = if copies == 0 {
-            "None on this device".to_owned()
+            "Books you keep for later".to_owned()
         } else {
-            format!("{}. Press to delete them all", count(copies, "book", "books"))
+            format!("{}. Press to delete all", count(copies, "book", "books"))
         };
-        let whose = format!("{}, where you keep them. The app never deletes one", count(mine, "file", "files"));
+        let whose = format!("{}, never deleted by the app", count(mine, "file", "files"));
         vec![
             sized("books", "book", "Your books", &whose, s.books, None),
             sized("copies", "download", "Copies from your servers", &held, s.copies, drop),
             sized("notes", "list", "Notes, places and settings", "Back them up from Notes or Settings", s.notes, None),
-            sized("covers", "grid", "Covers and pages kept ready", "So books open fast. Old ones go by themselves", s.covers, None),
+            sized("covers", "grid", "Covers and pages kept ready", "Old ones go by themselves", s.covers, None),
             sized("other", "settings", "Themes, dictionaries and logs", "", s.other, None),
         ]
     }

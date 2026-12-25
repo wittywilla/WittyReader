@@ -114,8 +114,8 @@ enum Sign {
     Words,
     /// A dot of colour before its words.
     Dot(Rgba),
-    /// Nothing but a dot, of this size as a part of the words': its words are only said.
-    Only(Rgba, f32),
+    /// Nothing but a dot or a line, this wide and high as a part of the words' size: its words are only said.
+    Only(Rgba, (f32, f32)),
 }
 
 /// A button of a strip: its part, its words, how it looks, and what stands on it.
@@ -485,7 +485,8 @@ impl Reading {
                 format!("{turn} turn the page · {size} size · {display} display · Menu hides the bars · {back} closes")
             }
         };
-        Some(words)
+        // A line may end between two hints, never within one.
+        Some(words.split(" · ").map(|hint| hint.replace(' ', "\u{a0}")).collect::<Vec<_>>().join(" · "))
     }
 
     /// What a colour of a highlight means to the person, or its name.
@@ -1388,17 +1389,17 @@ impl Reading {
                 INKS.iter()
                     .enumerate()
                     .map(|(n, (label, hex))| {
-                        (format!("ink/{n}"), format!("{label} ink"), on(nib.ink == n), Sign::Only(ink::colour(hex), 1.2))
+                        (format!("ink/{n}"), format!("{label} ink"), on(nib.ink == n), Sign::Only(ink::colour(hex), (1.2, 1.2)))
                     })
                     .collect(),
             );
             let widths = WIDTHS.iter().enumerate().map(|(n, (label, _))| {
-                (format!("thick/{n}"), (*label).to_owned(), on(nib.thick == n), Sign::Only(ink, [0.3, 0.6, 1.1][n]))
+                (format!("thick/{n}"), (*label).to_owned(), on(nib.thick == n), Sign::Only(ink, (1.6, [0.15, 0.3, 0.5][n])))
             });
             let covers = COVERS.iter().enumerate().map(|(n, (label, cover))| {
                 let Rgba([red, green, blue, _]) = ink;
                 let shade = Rgba([red, green, blue, (cover * 255.0) as u8]);
-                (format!("cover/{n}"), (*label).to_owned(), on(nib.cover == n), Sign::Only(shade, 1.2))
+                (format!("cover/{n}"), (*label).to_owned(), on(nib.cover == n), Sign::Only(shade, (1.6, 1.0)))
             });
             groups.push(widths.collect());
             groups.push(covers.collect());
@@ -1492,10 +1493,11 @@ impl Reading {
                     Sign::Only(colour, across) => {
                         d.button(part, name, rect, "", *how);
                         d.called(part, label);
-                        (*colour, middle(size * across, x + (wide - size * across) / 2.0))
+                        let (w, h) = (size * across.0, size * across.1);
+                        (*colour, Rect::new(x + (wide - w) / 2.0, middle(h, x).y, w, h))
                     }
                 };
-                let paint = Paint::Box { fill: Fill::Solid(colour), radius: dot.w / 2.0, border: Some((1.0, d.theme.outline)) };
+                let paint = Paint::Box { fill: Fill::Solid(colour), radius: dot.h / 2.0, border: Some((1.0, d.theme.outline)) };
                 d.scene.push(&format!("{READ}/{part}/dot"), dot, None, paint);
                 x += wide;
             }
@@ -1650,12 +1652,14 @@ impl Reading {
                     marks.iter().filter(move |o| o.kind == "ink" && o.chapter == page)
                 };
                 for m in marks.iter().filter(|m| m.kind != "ink" || drawn(m).next().is_some_and(|first| first.id == m.id)).take(ROWS) {
-                    let words = notes::quoted(m);
-                    let mut kind = if m.kind == "ink" { notes::drawing(drawn(m).count()) } else { notes::called(m).to_owned() };
+                    let drawing = m.kind == "ink";
+                    let words = if drawing { notes::drawing(drawn(m).count()) } else { notes::quoted(m) };
+                    let mut kind = notes::called(m).to_owned();
                     if let Some(meaning) = self.meanings.get(&m.color).filter(|w| !w.is_empty() && m.kind == "highlight") {
                         kind = format!("{kind} ({meaning})");
                     }
-                    let where_ = format!("{kind}, {}", self.called_place(m.pos));
+                    let place = self.called_place(m.pos);
+                    let where_ = if drawing { place } else { format!("{kind}, {place}") };
                     let under = if m.note.trim().is_empty() { where_ } else { format!("{} ({where_})", m.note.trim()) };
                     let colour = (m.kind != "bookmark").then(|| ink::colour(if m.color.is_empty() { "yellow" } else { &m.color }));
                     at += d.row(&format!("mark/{}", m.id), row(at), &words, &under, colour);
