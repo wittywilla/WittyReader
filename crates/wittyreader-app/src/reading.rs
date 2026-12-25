@@ -1645,7 +1645,10 @@ impl Reading {
                 d.scrolls("panel/list", list(y), before);
                 let mut at = 0.0;
                 // All lines on one page or in one chapter are one drawing.
-                let drawn = |m: &Mark| marks.iter().filter(|o| o.kind == "ink" && o.chapter == m.chapter);
+                let drawn = |m: &Mark| {
+                    let page = m.chapter;
+                    marks.iter().filter(move |o| o.kind == "ink" && o.chapter == page)
+                };
                 for m in marks.iter().filter(|m| m.kind != "ink" || drawn(m).next().is_some_and(|first| first.id == m.id)).take(ROWS) {
                     let words = notes::quoted(m);
                     let mut kind = if m.kind == "ink" { notes::drawing(drawn(m).count()) } else { notes::called(m).to_owned() };

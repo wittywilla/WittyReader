@@ -205,6 +205,17 @@ impl Seen {
         self.scene((1280.0, 800.0), false);
     }
 
+    /// Draws a line with what is in hand, from one place on the page to another.
+    fn stroke(&mut self, from: (f32, f32), to: (f32, f32)) {
+        for step in 0..=12 {
+            let at = step as f32 / 12.0;
+            let (x, y) = (from.0 + (to.0 - from.0) * at, from.1 + (to.1 - from.1) * at);
+            self.app.grabbed(crate::reading::Reading::page(), x, y, step == 12, &mut Ask::default());
+        }
+        self.scene((1280.0, 800.0), false);
+        self.pump(6);
+    }
+
     fn seen(&self) -> (usize, Vec<(f32, f32)>) {
         self.app.reading.as_ref().map(|b| b.seen()).unwrap_or_default()
     }
@@ -578,13 +589,32 @@ fn tour() {
         s.draw(&named("14-notes"), sizes);
         s.go("/page/wittyreader-folders");
         s.draw(&named("15-folders"), &sizes[..2]);
-        for (n, page) in
-            [("20-settings", "settings"), ("21-look", "look"), ("22-voice", "voice"), ("23-colors", "colours"), ("24-about", "about")]
-        {
+        for (n, page) in [
+            ("20-settings", "settings"),
+            ("21-look", "look"),
+            ("22-voice", "voice"),
+            ("23-colors", "colours"),
+            ("24-about", "about"),
+            ("25-space", "storage"),
+        ] {
             s.go(&format!("/page/wittyreader-{page}"));
-            let few = if n == "20-settings" || n == "21-look" { sizes } else { &sizes[..2] };
+            let few = if matches!(n, "20-settings" | "21-look" | "25-space") { sizes } else { &sizes[..2] };
             s.draw(&named(n), few);
         }
+        // A theme is made, which the app wears at once, and deleted again.
+        s.app.command("makeTheme", "", &Default::default(), &mut Ask::default());
+        s.pump(8);
+        assert!(s.app.shelf.kept.theme.starts_with("custom-"), "the new theme is worn");
+        s.draw(&named("26-theme"), sizes);
+        let paper = [("name", "theme-page"), ("value", "#f3ead7")].map(|(k, v)| (k.to_owned(), v.into()));
+        s.app.command("set", "", &paper.into_iter().collect(), &mut Ask::default());
+        s.pump(8);
+        s.app.toast = None;
+        s.draw(&named("27-theme-paper"), &sizes[..2]);
+        s.app.command("removeTheme", "", &Default::default(), &mut Ask::default());
+        assert!(!s.app.shelf.themes.iter().any(|t| t.own), "the theme is deleted");
+        wear(&mut s, theme, scale);
+        s.app.toast = None;
         // A server that isn't there: the steps are shown as they would be, and nothing is asked of anyone.
         let known = witty_app::server::Known {
             address: "http://192.168.1.20:8080".into(),
@@ -611,6 +641,13 @@ fn tour() {
             s.app.trail.iter_mut().for_each(Entry::stale);
             s.draw(&named(n), if n == "30-server" { sizes } else { &sizes[..2] });
         }
+        let other = |id: &str, name: &str| witty_app::server::Known { id: id.into(), name: name.into(), ..known.clone() };
+        s.app.shelf.kept.server = Some(other("a", "Attic"));
+        s.app.shelf.kept.others = vec![other("b", "Boathouse"), other("c", "Cellar")];
+        (s.app.shelf.far.step, s.app.shelf.far.books) = (Step::In(other("a", "Attic")), theirs.clone());
+        s.app.trail.iter_mut().for_each(Entry::stale);
+        s.draw(&named("36-servers"), sizes);
+        (s.app.shelf.kept.server, s.app.shelf.kept.others) = (None, Vec::new());
         s.app.shelf.far.step = Step::Out;
         s.app.shelf.far.problem = "Nothing answers at that address. Is the server on, and is this device on the same network?".into();
         s.app.trail.iter_mut().for_each(Entry::stale);
@@ -636,15 +673,58 @@ fn tour() {
             s.draw(&named(n), sizes);
             s.press("panel-close");
         }
+        // The keys and buttons are named for what is in hand.
+        let hands = [("40-with-keys", witty_shell::Hand::Keyboard), ("40-with-pad", witty_shell::Hand::Pad(witty_shell::Pad::Letters))];
+        for (n, hand) in hands {
+            s.app.in_hand(hand);
+            s.draw(&named(n), &sizes[..2]);
+        }
+        s.app.in_hand(witty_shell::Hand::Pointer);
+        s.app.pressed_with(witty_shell::Pointer::Touch);
+        s.draw(&named("40-with-touch"), &sizes[..2]);
         s.press("draw");
         s.draw(&named("45-draw"), &sizes[..2]);
         s.press("hand/none");
+        s.app.pressed_with(witty_shell::Pointer::Mouse);
         s.press("close");
         s.open(&files[9]);
         s.draw(&named("46-pdf"), sizes);
+        let words = s.app.reading.as_ref().expect("open").book().clone();
+        println!("words of a PDF's page: {:?}", runtime.block_on(words.words(0)).map(|w| w.len()));
         s.press("close");
         s.open(&files[11]);
         s.draw(&named("47-comic"), sizes);
+        // Lines are drawn on it, taken back and brought back, and kept with the comic and with a copy of it.
+        s.press("draw");
+        s.press("cover/2");
+        s.stroke((560.0, 300.0), (720.0, 420.0));
+        s.marked(1, "a line on a comic");
+        s.stroke((560.0, 420.0), (720.0, 300.0));
+        s.marked(2, "a second one");
+        s.press("undo");
+        s.marked(1, "it is taken back");
+        s.press("redo");
+        s.marked(2, "it is there again");
+        s.draw(&named("48-drawn"), &sizes[..2]);
+        s.press("hand/none");
+        s.press("notes");
+        s.draw(&named("49-drawn-notes"), &sizes[..2]);
+        s.press("panel-close");
+        s.press("close");
+        s.pump(5);
+        let copy = work.join(format!("{look} copy.cbz"));
+        std::fs::copy(&files[11], &copy).unwrap();
+        s.open(&copy);
+        s.marked(2, "the copy has them too");
+        let ids: Vec<i64> = s.app.reading.as_ref().expect("open").book().marks().iter().map(|m| m.id).collect();
+        s.press("notes");
+        s.press(&format!("delete/{}", ids[0]));
+        s.marked(0, "a drawing is deleted whole");
+        s.press("panel-close");
+        s.press("close");
+        s.pump(5);
+        s.open(&files[11]);
+        s.marked(0, "and is gone from the first one");
         s.press("close");
 
         for (n, file) in [("50-damaged", "damaged.epub"), ("51-locked", "locked.pdf")] {

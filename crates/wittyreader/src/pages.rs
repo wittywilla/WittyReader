@@ -1438,8 +1438,7 @@ impl Resolver for Data<'_> {
     }
 
     fn facets(&self, _: &str, fields: &[String]) -> Result<Vec<Facet>, SourceError> {
-        let facet =
-            |id: &str, label: &str, options: Vec<EnumOption>| Facet { id: id.into(), label: label.into(), options, ..Facet::default() };
+        let facet = |id: &str, label: &str, options: Vec<EnumOption>| Facet { id: id.into(), label: label.into(), options };
         let one = |id: &String| {
             Some(match id.as_str() {
                 "format" => facet(id, "Type", vec![option("book", "Books"), option("pdf", "PDFs"), option("comic", "Comics")]),
@@ -1570,7 +1569,7 @@ pub fn menu(shelf: &Shelf, seen: &Seen) -> Menu {
         })
         .map(|p| NavItem { id: p.id.clone(), kind: "page".into(), page: p.id.clone(), ..NavItem::default() })
         .collect();
-    let mut menu = render_navigation(&Navigation { items, ..Navigation::default() }, &|id| places().iter().find(|p| p.id == id), &[], &ctx);
+    let mut menu = render_navigation(&Navigation { items }, &|id| places().iter().find(|p| p.id == id), &[], &ctx);
     menu.shell = ctx.experience.map(|look| shell_for(look, &seen.form));
     menu
 }
