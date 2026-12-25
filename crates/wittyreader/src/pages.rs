@@ -95,7 +95,7 @@ const COMMANDS: [&str; 28] = [
 pub struct Seen {
     /// The window's size.
     pub size: (f32, f32),
-    /// The form of the device: `desktop`, `tablet` or `phone`, as the window's size makes it.
+    /// The form of the device: `tv`, or `desktop`, `tablet` or `phone`, as the window's size makes it.
     pub form: String,
     /// The language.
     pub locale: String,
@@ -290,6 +290,26 @@ fn card(b: &Shown, action: Action) -> Item {
         item.images.insert("poster".into(), b.picture.clone());
     }
     item
+}
+
+/// A drawing of an open book with a ribbon where the reading stopped, for beside the book to go on with. The SDK's
+/// own drawing for that place is of a film that was stopped.
+fn left_open(reached: f64) -> String {
+    use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+    let mut lines = String::new();
+    for (side, page) in [(74, 0), (212, 1)] {
+        for n in 0..9 {
+            // A paragraph ends now and then, and what is read is darker than what isn't.
+            let wide = if (n + page * 4) % 5 == 3 { 62 } else { 114 };
+            let read = f64::from(n + page * 9) / 18.0 < reached;
+            let ink = if read { "#7a6a55" } else { "#cbbfa9" };
+            lines += &format!(r#"<rect x="{side}" y="{}" width="{wide}" height="5" rx="2.5" fill="{ink}"/>"#, 84 + n * 15);
+        }
+    }
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 400 300"><rect width="400" height="300" fill="#3b3247"/><rect x="48" y="58" width="304" height="190" rx="8" fill="#231d2c"/><rect x="56" y="54" width="288" height="184" rx="5" fill="#e4d9c4"/><rect x="58" y="50" width="142" height="184" rx="4" fill="#f7f0e1"/><rect x="200" y="50" width="142" height="184" rx="4" fill="#f7f0e1"/><rect x="190" y="50" width="10" height="184" fill="#e9dfcb"/><rect x="200" y="50" width="6" height="184" fill="#efe6d4"/>{lines}<path d="M306 50h18v62l-9-9-9 9z" fill="#c8553d"/></svg>"##
+    );
+    format!("data:image/svg+xml,{}", utf8_percent_encode(&svg, NON_ALPHANUMERIC))
 }
 
 /// The copies of the server in use.
@@ -754,7 +774,9 @@ impl Data<'_> {
         // How far it is read is in its words: a bar has no color of its own in this piece of the SDK.
         let actions =
             vec![button("go", "Continue", "book", go.clone()), button("about", "About this book", "info", Action::navigate(book(&b.key)))];
-        vec![Item { subtitle: facts.join(" · "), actions, badges: Vec::new(), year: 0, progress: 0.0, ..card(b, go) }]
+        let mut item = Item { subtitle: facts.join(" · "), actions, badges: Vec::new(), year: 0, progress: 0.0, ..card(b, go) };
+        item.images.insert("screen".into(), left_open(b.reached));
+        vec![item]
     }
 
     /// The books that were begun, the last one that was open first.
@@ -872,7 +894,9 @@ impl Data<'_> {
                 Some(Action::navigate(address(LIBRARY, &[("author", &b.author)]))),
             ));
         }
-        let folder = b.file.parent().unwrap_or(Path::new("")).display().to_string();
+        // The folder by its name: the whole way to it is what the file manager shows.
+        let folder =
+            b.file.parent().and_then(Path::file_name).map(|n| format!("In the folder {}", n.to_string_lossy())).unwrap_or_default();
         let name = b.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         out.extend(self.shelf.kept.copies.iter().find(|c| c.file == b.file).map(|c| self.lasts(c)));
         let show = (!b.missing).then(|| command("reveal").with("key", b.key.as_str()));
@@ -944,7 +968,12 @@ impl Data<'_> {
                     "who",
                     "user",
                     &k.person,
-                    &format!("Signed in to {} at {}", if k.name.is_empty() { "the server" } else { &k.name }, plain(&k.address)),
+                    &format!(
+                        "{} {} at {}",
+                        if matches!(far.step, Step::In(_)) { "Signed in to" } else { "Signed out of" },
+                        if k.name.is_empty() { "the server" } else { &k.name },
+                        plain(&k.address)
+                    ),
                     None,
                 )];
                 if matches!(far.step, Step::In(_)) {
@@ -1014,13 +1043,13 @@ impl Data<'_> {
                     line("colours", "star", "Highlight colors", "What each color means to you", go("/page/wittyreader-colours")),
                 ];
                 for (i, name) in self.shelf.modules.iter().enumerate() {
-                    let (icon, title) = match name.to_lowercase() {
-                        n if n.contains("pdf") => ("copy", "PDFs"),
-                        n if n.contains("comic") => ("comic", "Comics"),
-                        n if n.contains("book") => ("book", "Books"),
-                        _ => ("settings", name.as_str()),
+                    let (icon, title, holds) = match name.to_lowercase() {
+                        n if n.contains("pdf") => ("copy", "PDFs", "Zoom, two pages across and page color"),
+                        n if n.contains("comic") => ("comic", "Comics", "Layout, reading direction and page size"),
+                        n if n.contains("book") => ("book", "Books", "Page color, margins, line spacing and layout"),
+                        _ => ("settings", name.as_str(), "What it lets you change"),
                     };
-                    out.push(line(&format!("module{i}"), icon, title, "How they open and what they show", go(&format!("/module/{i}"))));
+                    out.push(line(&format!("module{i}"), icon, title, holds, go(&format!("/module/{i}"))));
                 }
                 out
             }
@@ -1065,6 +1094,12 @@ impl Data<'_> {
                 "Match this device",
                 "Turn dark or light along with your system",
                 Control { kind: "switch".into(), value: Some(kept.matches.into()), ..Control::default() },
+            ),
+            set(
+                "tv",
+                "Use on a TV",
+                "Large words, for a remote or a controller",
+                Control { kind: "switch".into(), value: Some(kept.tv.into()), ..Control::default() },
             ),
         ]
     }

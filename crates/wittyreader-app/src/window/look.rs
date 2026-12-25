@@ -17,8 +17,11 @@ use witty_app::server::Remote;
 use witty_scene::Paint;
 use witty_shell::Waker;
 
+/// What the shell makes of every TV, in points. Its pictures are 1920 by 1080.
+const TV: (f32, f32) = (2304.0, 1296.0);
+
 const SIZES: [(&str, f32, f32, bool); 4] =
-    [("phone", 390.0, 844.0, false), ("tablet", 834.0, 1194.0, false), ("computer", 1280.0, 800.0, false), ("tv", 1920.0, 1080.0, true)];
+    [("phone", 390.0, 844.0, false), ("tablet", 834.0, 1194.0, false), ("computer", 1280.0, 800.0, false), ("tv", TV.0, TV.1, true)];
 
 struct Seen {
     app: Window,
@@ -32,7 +35,9 @@ struct Seen {
 }
 
 fn viewport(size: (f32, f32), tv: bool) -> Viewport {
-    Viewport { size, scale: 1.0, insets: Default::default(), tv, comfort: Default::default() }
+    // A TV may not show its edges.
+    let insets = if tv { witty_scene::Insets { top: 65.0, right: 115.0, bottom: 65.0, left: 115.0 } } else { Default::default() };
+    Viewport { size, scale: if tv { 1920.0 / TV.0 } else { 1.0 }, insets, tv, comfort: Default::default() }
 }
 
 impl Seen {
@@ -93,7 +98,7 @@ impl Seen {
             self.walk(&format!("{name}-{size}"), &scene, focused);
             let marks = witty_paint::Marks { focused, ..Default::default() };
             let (pictures, _) = self.app.sources();
-            let drawn = witty_paint::render(&scene, 1.0, marks, &mut self.text, pictures, None, &Default::default());
+            let drawn = witty_paint::render(&scene, viewport((w, h), tv).scale, marks, &mut self.text, pictures, None, &Default::default());
             let bytes: Vec<u8> = drawn.data().iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
             let picture = image::RgbaImage::from_raw(drawn.width().into(), drawn.height().into(), bytes).expect("its own size");
             picture.save(self.out.join(format!("{name}-{size}.png"))).expect("the picture is kept");
@@ -128,6 +133,48 @@ impl Seen {
                 self.lost.push(format!("{name}: the arrows don't reach \"{said}\""));
             }
         }
+    }
+
+    /// What an arrow of a remote does on a TV, with the focus where it was left.
+    fn arrow(&mut self, way: Direction, says: Event) -> Option<witty_scene::NodeId> {
+        let scene = self.scene(TV, true);
+        let at = self.focus.filter(|id| scene.node(*id).is_some()).or(scene.default_focus)?;
+        self.app.focused(&scene, at);
+        let to = (!self.app.keeps(&scene, at, way))
+            .then(|| self.app.next(&scene, at, way).or_else(|| witty_scene::step(&scene, Some(at), way)))
+            .flatten();
+        let mut ask = Ask::default();
+        if to.is_none() {
+            self.app.event(says, &mut ask);
+            self.pump(6);
+        }
+        self.focus = to.or(ask.focusing()).or(Some(at));
+        let scene = self.scene(TV, true);
+        if let Some(at) = self.focus {
+            self.app.focused(&scene, at);
+        }
+        self.focus
+    }
+
+    /// A remote in an open book: the bars go as a page is turned, and come back when they are gone to.
+    fn remote(&mut self, name: &str) {
+        let page = Some(crate::reading::Reading::page());
+        self.focus = None;
+        self.arrow(Direction::Right, Event::Right);
+        let shown = |s: &mut Self| s.scene(TV, true).nodes.iter().any(|n| n.id == parts::id("close"));
+        assert!(!shown(self), "{name}: the bars are away while the page is read");
+        self.draw(name, &TOUR[3..]);
+        self.focus = page;
+        assert_eq!(self.arrow(Direction::Up, Event::Up), Some(parts::id("contents")), "{name}: up brings the bar back");
+        assert!(shown(self), "{name}: the bars are back");
+        let along = self.arrow(Direction::Right, Event::Right);
+        assert_eq!(along, Some(parts::id("find-open")), "{name}: right goes along the bar");
+        assert_eq!(self.arrow(Direction::Down, Event::Down), Some(parts::id("seek")), "{name}: down goes to the foot");
+        assert_eq!(self.arrow(Direction::Down, Event::Down), page, "{name}: and down again to the page");
+        assert!(!shown(self), "{name}: which has the screen to itself again");
+        self.press("next");
+        assert_eq!(self.focus, Some(parts::id("contents")), "{name}: OK brings the bar back too");
+        assert!(self.app.back(&mut Ask::default()) && self.app.reading.is_some(), "{name}: back leaves the bars first");
     }
 
     fn go(&mut self, to: &str) {
@@ -433,7 +480,7 @@ fn books() {
 
 /// The sizes the tour is drawn at.
 const TOUR: [(&str, f32, f32, bool); 4] =
-    [("phone", 390.0, 844.0, false), ("computer", 1440.0, 900.0, false), ("wide", 2560.0, 1080.0, false), ("tv", 1920.0, 1080.0, true)];
+    [("phone", 390.0, 844.0, false), ("computer", 1440.0, 900.0, false), ("wide", 2560.0, 1080.0, false), ("tv", TV.0, TV.1, true)];
 
 /// Draws every page of the app with a shelf of made-up books: the first start, the shelf, an open book with its
 /// panels, the settings, a server at every step, and what is said when a file can't be opened. Once in the usual
@@ -567,6 +614,9 @@ fn tour() {
         s.go(pages::LIBRARY);
         s.open(&files[0]);
         s.draw(&named("40-reading"), sizes);
+        if sizes.len() > 3 {
+            s.remote(&named("40-reading-on"));
+        }
         for (n, part) in [("41-contents", "contents"), ("42-search", "find-open"), ("43-book-notes", "notes"), ("44-display", "display")] {
             s.press(part);
             if part == "find-open" {

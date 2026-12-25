@@ -99,11 +99,28 @@ pub struct Window {
 #[cfg(test)]
 mod look;
 
+/// How much larger letters are on a TV than their sizes for a screen on a desk, in a window this wide: what is read
+/// from across a room is judged by its share of the screen. The least words of an open book and of the app's own
+/// messages are then 18 points of a screen 1280 wide.
+fn from_afar(v: &Viewport) -> f32 {
+    if v.tv { v.size.0 / 887.0 } else { 1.0 }
+}
+
+/// The same for the words of a book: 24 points of a screen 1280 wide.
+fn book_from_afar(v: &Viewport) -> f32 {
+    if v.tv { v.size.0 / 960.0 } else { 1.0 }
+}
+
+/// The same for the app's pages, which are laid out for a TV 1920 wide, and whose least words are 25 points of that.
+fn page_from_afar(v: &Viewport) -> f32 {
+    if v.tv { v.size.0 / 1920.0 * 1.08 } else { 1.0 }
+}
+
 fn space(v: &Viewport) -> Space {
     Space {
         size: v.size,
         insets: v.insets,
-        text_scale: v.comfort.text_scale,
+        text_scale: v.comfort.text_scale * page_from_afar(v),
         right_to_left: false,
         reduce_motion: v.comfort.reduce_motion,
         high_contrast: v.comfort.high_contrast,
@@ -124,12 +141,24 @@ fn centred(mut room: Space, widest: f32) -> Space {
     room
 }
 
-/// The room for a page that fits in the window with much to spare: it begins lower, nearer to the middle.
+/// The room for a page of the app, or of a module's. A TV has no room to spare beside a page, and a module's page isn't
+/// laid out for one: only its words are made as large.
+fn fitted<T>(mut room: Space, v: &Viewport, module: &Option<T>, widest: f32) -> Space {
+    if !v.tv {
+        return centred(room, widest);
+    }
+    if module.is_some() {
+        room.text_scale = v.comfort.text_scale * from_afar(v);
+    }
+    room
+}
+
+/// The room for a page that fits in the window with much to spare: it stands in the middle.
 fn lowered(room: &Space, scene: &Scene) -> Option<Space> {
     let end = scene.nodes.iter().filter(|n| n.scroller.is_some()).map(|n| n.rect.bottom()).fold(0.0, f32::max);
     let over = room.size.1 - room.insets.bottom - end;
     let mut room = room.clone();
-    room.insets.top += (over * 0.3).round();
+    room.insets.top += (over * 0.5).round();
     (over > 0.0).then_some(room)
 }
 
@@ -203,7 +232,7 @@ impl Window {
         Look {
             width: v.size.0,
             height: v.size.1,
-            text_scale: v.comfort.text_scale * if book { self.shelf.kept.text_size } else { 1.0 },
+            text_scale: v.comfort.text_scale * if book { self.shelf.kept.text_size * book_from_afar(v) } else { from_afar(v) },
             reduce_motion: v.comfort.reduce_motion,
             high_contrast: v.comfort.high_contrast,
             bold_text: v.comfort.bold_text,
@@ -217,7 +246,8 @@ impl Window {
 
     fn seen(&self, size: (f32, f32)) -> Seen {
         let look = Look { width: size.0, ..self.look(false) };
-        Seen { size, form: look.form().to_owned(), locale: self.locale.clone(), reduce_motion: look.reduce_motion }
+        let tv = self.viewport.is_some_and(|v| v.tv);
+        Seen { size, form: if tv { "tv" } else { look.form() }.to_owned(), locale: self.locale.clone(), reduce_motion: look.reduce_motion }
     }
 
     // Reading aloud.
@@ -580,6 +610,7 @@ impl Window {
                             k.theme = value;
                         }
                         "matches" => k.matches = value == "true",
+                        "tv" => k.tv = value == "true",
                         "letters" => style(&mut k.books.letters, value),
                         "margins" => style(&mut k.books.margins, value),
                         "lines" => style(&mut k.books.lines, value),
@@ -813,7 +844,7 @@ impl Window {
     fn back(&mut self, ask: &mut Ask) -> bool {
         ask.refresh();
         if let Some(book) = &mut self.reading {
-            if !book.back() {
+            if !book.back(ask) {
                 self.close_book(ask);
             }
             return true;
@@ -1129,7 +1160,7 @@ impl Window {
             chrome.set_look(&all, &self.theme, text);
         }
         let look = self.look(false);
-        let letters = 14.0 * v.comfort.text_scale;
+        let letters = 14.0 * v.comfort.text_scale * from_afar(v);
         let Some(e) = self.trail.last_mut() else {
             return parts::message(v.size, text, &self.skin, letters, "WittyReader", "Opening your library…");
         };
@@ -1152,7 +1183,7 @@ impl Window {
                 (Some(document), Some(page)) => page.replace(document, text),
                 (Some(document), none) => {
                     let room = self.chrome.as_ref().map_or_else(|| all.clone(), |c| c.page_space(&document));
-                    let room = centred(room, pages::widest(&self.shelf, &e.route));
+                    let room = fitted(room, v, &e.place, pages::widest(&self.shelf, &e.route));
                     *none = Some(Box::new(Page::new(document, room, &self.theme, text)));
                 }
                 (None, page) => *page = None,
@@ -1170,7 +1201,7 @@ impl Window {
         };
         page.set_theme(&self.theme, text);
         let room = self.chrome.as_ref().map_or_else(|| all.clone(), |c| c.page_space(page.document()));
-        let room = centred(room, pages::widest(&self.shelf, &e.route));
+        let room = fitted(room, v, &e.place, pages::widest(&self.shelf, &e.route));
         let mut scene = page.scene(&room, before, text);
         let short = pages::is_short(&self.shelf, &e.route).then(|| lowered(&room, &scene)).flatten();
         let room = short.unwrap_or(room);
@@ -1225,6 +1256,10 @@ impl Window {
 }
 
 impl App for Window {
+    fn television(&self) -> bool {
+        self.shelf.kept.tv
+    }
+
     fn scene(&mut self, v: &Viewport, before: Option<&Scene>, text: &mut Text) -> Scene {
         self.viewport = Some(*v);
         self.wear(v);
@@ -1233,12 +1268,14 @@ impl App for Window {
                 page.leave(before);
             }
         }
-        let letters = 14.0 * v.comfort.text_scale;
+        let mut near = *v;
+        near.comfort.text_scale *= from_afar(v);
+        let letters = 14.0 * near.comfort.text_scale;
         let look = self.look(true);
         let mut scene = if let Some(problem) = &self.problem {
             parts::message(v.size, text, &self.skin, letters, "WittyReader can't start", problem)
         } else if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
-            let mut around = Around { viewport: v, look: &look, theme: &self.theme, skin: &self.skin, work, art: &mut self.art };
+            let mut around = Around { viewport: &near, look: &look, theme: &self.theme, skin: &self.skin, work, art: &mut self.art };
             let mut scene = book.scene(&mut around, before, text);
             // The page says itself that it has focus: a ring around the whole window would only be in the way.
             if self.focused.is_none_or(|id| id == Reading::page() || scene.node(id).is_none()) {
@@ -1304,9 +1341,9 @@ impl App for Window {
 
     fn focused(&mut self, scene: &Scene, id: NodeId) -> bool {
         let before = self.focused.replace(id);
-        if self.reading.is_some() {
+        if let Some(book) = &mut self.reading {
             // The ring is drawn around everything but the page.
-            return (before == Some(Reading::page())) != (id == Reading::page());
+            return book.gone_to(id) || (before == Some(Reading::page())) != (id == Reading::page());
         }
         let stop = self.chrome.as_ref().and_then(|c| c.stop_of(id));
         if stop.is_none()

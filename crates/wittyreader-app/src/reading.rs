@@ -175,6 +175,13 @@ pub struct Reading {
     module: usize,
     book: Book,
     bars: bool,
+    /// The screen is a TV, or a remote is in hand: the bars are gone to, and are away while the page is read.
+    afar: bool,
+    tv: bool,
+    /// What takes focus in the bar at the top.
+    above: Vec<NodeId>,
+    /// Focus is in something around the page.
+    away: bool,
     panel: Panel,
     hand: Option<Hand>,
     ink: usize,
@@ -324,6 +331,10 @@ impl Reading {
             page: at as usize,
             book: opened.book,
             bars: true,
+            afar: false,
+            tv: false,
+            above: Vec::new(),
+            away: false,
             panel: Panel::None,
             hand: None,
             ink: 0,
@@ -394,9 +405,13 @@ impl Reading {
     fn legend(&self) -> Option<&'static str> {
         use witty_shell::Hand;
         match self.held {
+            _ if self.afar && self.flows() == Layout::Scroll && !self.pictures() => {
+                Some("Up and down move the page · OK opens the menu · Back closes the book")
+            }
+            _ if self.afar => Some("Left and right turn the page · OK or up opens the menu · Back closes the book"),
             Hand::Pointer => None,
             Hand::Keyboard => Some("Space next · Page Up back · Ctrl+F search · Ctrl+K display · Ctrl+D bookmark · Esc close"),
-            Hand::Remote => Some("Left and right turn the page · OK next page · Up and down reach the buttons · Back closes"),
+            Hand::Remote => None,
             Hand::Pad(_) => Some("Shoulder buttons turn the page · triggers size · Options display · Menu hides the bars · Back closes"),
         }
     }
@@ -493,6 +508,7 @@ impl Reading {
 
     fn turn(&mut self, to: Turn, work: &Work, look: &Look) -> Asks {
         self.unselect();
+        self.bars &= !self.afar || self.away;
         if self.turning {
             self.then = Some(to);
             return Asks::Nothing;
@@ -949,15 +965,20 @@ impl Reading {
         let (v, size) = (a.viewport, 14.0 * a.viewport.comfort.text_scale);
         let (w, h) = v.size;
         let i = v.insets;
+        (self.tv, self.afar) = (v.tv, v.tv || self.held == witty_shell::Hand::Remote);
         let hints = self.legend().filter(|_| self.bars);
         let (top, foot) = (size * 3.8, if hints.is_some() { size * 4.8 } else { size * 2.8 });
+        let small = if v.tv { 0.9 } else { 0.8 };
         let whole = Rect::new(i.left, i.top, w - i.left - i.right, h - i.top - i.bottom);
         // A panel stands beside the page where there is room for both, and over it where there isn't.
         let panel = if self.panel == Panel::None { 0.0 } else { (size * 27.0).min(whole.w) };
-        self.covers = panel > 0.0 && whole.w - panel < size * 34.0;
+        self.covers = panel > 0.0 && (v.tv || whole.w - panel < size * 34.0);
         let panel = if self.covers && whole.w - panel < size * 12.0 { whole.w } else { panel };
         let framed = Rect::new(whole.x, whole.y + top, whole.w, (whole.h - top - foot).max(1.0));
-        let free = Rect { w: if self.covers { framed.w } else { framed.w - panel }, ..framed };
+        let between = Rect { w: if self.covers { framed.w } else { framed.w - panel }, ..framed };
+        // On a TV the page has all of the screen, and the bars lie over it while they are used.
+        let free = if v.tv { whole } else { between };
+        let edge = if v.tv { Rect::new(0.0, 0.0, w, h) } else { whole };
         // Words stay where they are as the bars go; a picture takes the room.
         self.room = if self.bars || !self.pictures() { free } else { whole };
         self.area = self.room;
@@ -994,6 +1015,9 @@ impl Reading {
             }
         }
 
+        let stops_from = |d: &Draw<'_>, from: usize| -> Vec<NodeId> {
+            d.scene.nodes[from..].iter().filter(|n| n.focus.is_some()).map(|n| n.id).collect()
+        };
         let title = self.book.title().to_owned();
         let mut d = Draw::new(&mut scene, text, a.skin, size);
         // The page itself is held: a tap turns it, and a line is drawn or words are chosen on it.
@@ -1004,9 +1028,13 @@ impl Reading {
         node.access = Some(Access::new(Role::Main, format!("{}. {}. Return turns the page.", title, self.told())));
         // The page has focus while it is read. A ring around all of the window would only be in the way, so a
         // short line at its head says so.
-        let sign = Rect::new(self.room.x + self.room.w / 2.0 - size * 2.0, self.room.y + 5.0, size * 4.0, 3.0);
-        let paint = Paint::Box { fill: Fill::Solid(d.theme.accent_text), radius: 1.5, border: None };
-        d.scene.push(&format!("{READ}/page/focus"), sign, None, paint).when = When::Focused(Self::page());
+        // With nothing else to go to, there is nothing to tell apart.
+        if self.bars || !self.tv {
+            let y = if self.tv { framed.y } else { self.room.y };
+            let sign = Rect::new(self.room.x + self.room.w / 2.0 - size * 2.0, y + 5.0, size * 4.0, 3.0);
+            let paint = Paint::Box { fill: Fill::Solid(d.theme.accent_text), radius: 1.5, border: None };
+            d.scene.push(&format!("{READ}/page/focus"), sign, None, paint).when = When::Focused(Self::page());
+        }
         self.links.clear();
         for (n, (rect, action, words)) in stops.into_iter().filter(|(r, ..)| r.intersect(&self.area).h > 1.0).enumerate() {
             let focus = d.focus("");
@@ -1017,14 +1045,24 @@ impl Reading {
             node.access = Some(Access::new(Role::Link, words.clone()));
             self.links.push((action, words));
         }
+        let from = d.scene.nodes.len();
         if self.bars {
-            self.top(&mut d, Rect::new(whole.x, whole.y, whole.w, top));
+            let r = Rect::new(whole.x, whole.y, whole.w, top);
+            d.surface("top", Rect::new(edge.x, edge.y, edge.w, r.bottom() - edge.y), 0.0);
+            self.top(&mut d, r);
+        }
+        self.above = stops_from(&d, from);
+        if self.bars {
             let under = if hints.is_some() { size * 2.0 } else { 0.0 };
+            let y = whole.bottom() - foot;
+            d.surface("foot", Rect::new(edge.x, y, edge.w, edge.bottom() - y), 0.0);
             self.foot(&mut d, Rect::new(whole.x, whole.bottom() - foot, whole.w, foot - under));
             if let Some(words) = hints {
                 let line = Rect::new(whole.x, whole.bottom() - under, whole.w, under);
-                d.surface("legend", line, 0.0);
-                let style = TextStyle::new(size * 0.8, d.theme.text_secondary).lines(2).centered();
+                if !self.tv {
+                    d.surface("legend", line, 0.0);
+                }
+                let style = TextStyle::new(size * small, d.theme.text_secondary).lines(2).centered();
                 let inner = Rect::new(line.x + size, line.y, line.w - size * 2.0, line.h);
                 let high = d.measure(words, &style, inner.w).1.min(line.h);
                 d.words("legend/words", Rect::new(inner.x, inner.y + (inner.h - high) / 2.0, inner.w, high), words, style, Role::Status);
@@ -1032,20 +1070,20 @@ impl Reading {
         }
         let from = d.scene.nodes.len();
         if self.hand.is_some() {
-            self.tools(&mut d, free);
+            self.tools(&mut d, between);
         } else if self.selected().is_some() && !matches!(self.panel, Panel::Note(_)) {
-            self.chosen(&mut d, free);
+            self.chosen(&mut d, between);
         } else if self.aloud.is_some() {
-            self.heard(&mut d, free);
+            self.heard(&mut d, between);
         }
-        let stops = |d: &Draw<'_>, from: usize| d.scene.nodes[from..].iter().filter(|n| n.focus.is_some()).map(|n| n.id).collect();
-        self.strip = stops(&d, from);
+        self.strip = stops_from(&d, from);
         let from = d.scene.nodes.len();
         if self.panel != Panel::None {
             self.beside(&mut d, Rect::new(whole.right() - panel, framed.y, panel, framed.h), before);
         }
-        self.beside = stops(&d, from);
+        self.beside = stops_from(&d, from);
         scene.id = NodeId::of(READ);
+        scene.far = v.tv;
         scene.default_focus = if self.covers { self.beside.first().copied() } else { Some(Self::page()) };
         scene
     }
@@ -1108,7 +1146,6 @@ impl Reading {
 
     fn top(&mut self, d: &mut Draw<'_>, r: Rect) {
         let (size, gap) = (d.size, d.size * 0.3);
-        d.surface("top", r, 0.0);
         let high = size * 3.1;
         let y = r.y + (r.h - high) / 2.0;
         let back = d.wide("Close");
@@ -1127,7 +1164,8 @@ impl Reading {
             all.push(("notes", "Notes", open(&Panel::Notes)));
             all.push(("bookmark", "Bookmark", Some(self.book.bookmark().is_some())));
         }
-        if self.book.takes_ink() {
+        // Nobody draws with a remote.
+        if self.book.takes_ink() && !self.tv {
             all.push(("draw", "Draw", Some(self.hand.is_some())));
         }
         all.push(("display", "Display", open(&Panel::Display)));
@@ -1193,7 +1231,6 @@ impl Reading {
 
     fn foot(&mut self, d: &mut Draw<'_>, r: Rect) {
         let size = d.size;
-        d.surface("foot", r, 0.0);
         let (at, of) = (self.seek.unwrap_or(self.book.place().0), self.book.len());
         let words = match self.seek {
             Some(_) => format!("Go to {}", place(at, of, self.pictures())),
@@ -1205,7 +1242,7 @@ impl Reading {
                 _ => self.told(),
             },
         };
-        let style = TextStyle::new(size * 0.85, d.theme.text_secondary);
+        let style = TextStyle::new(size * if self.tv { 0.9 } else { 0.85 }, d.theme.text_secondary);
         let (wide, high) = d.measure(&words, &style, r.w * 0.5);
         d.words("place", Rect::new(r.right() - wide - size, r.y + (r.h - high) / 2.0, wide + 2.0, high), &words, style, Role::Status);
         let bar = Rect::new(r.x + size, r.y, r.w - wide - size * 3.5, r.h);
@@ -1324,7 +1361,8 @@ impl Reading {
     /// The panel beside the page.
     fn beside(&mut self, d: &mut Draw<'_>, r: Rect, before: Option<&Scene>) {
         let (size, edge) = (d.size, d.size);
-        d.surface("panel", r, 0.0);
+        // On a TV it reaches the edge of the screen, and its words keep away from it.
+        d.surface("panel", Rect { w: if self.tv { d.scene.size.0 - r.x } else { r.w }, ..r }, 0.0);
         let title = match &self.panel {
             Panel::Contents => "Contents",
             Panel::Find => "Search in this book",
@@ -1572,6 +1610,14 @@ impl Reading {
                 Direction::Right => self.beside.first().copied(),
                 _ => None,
             }),
+            // From across the room: up from the page into the bar at the top, down from that to the one at the foot, and
+            // on to the page.
+            Direction::Up if self.afar && (from == page || from == seek && self.strip.is_empty()) => self.first_above(),
+            Direction::Up if self.afar && self.above.contains(&from) => there(page),
+            Direction::Down if self.afar && self.above.contains(&from) && self.beside.is_empty() => {
+                self.strip.first().copied().or_else(|| there(seek))
+            }
+            Direction::Down if self.afar && from == seek => there(page),
             Direction::Down if from == page => self.strip.first().copied(),
             Direction::Up if from == seek => self.strip.first().copied().or_else(|| there(page)).or_else(|| self.beside.last().copied()),
             // From the bar at the top: into a panel under it, and else to the page.
@@ -1589,7 +1635,36 @@ impl Reading {
 
     /// Whether left and right are a part's own.
     pub fn keeps(&self, from: NodeId, direction: Direction) -> bool {
-        matches!(direction, Direction::Left | Direction::Right) && self.grabs(from)
+        // Up on the page scrolls it where it can be scrolled, and else brings the bars back.
+        let up = direction == Direction::Up && self.afar && from == Self::page() && (!self.bars || self.scrolls());
+        up || matches!(direction, Direction::Left | Direction::Right) && self.grabs(from)
+    }
+
+    /// Words that run down in one long page.
+    fn scrolls(&self) -> bool {
+        !self.pictures() && self.flows() == Layout::Scroll
+    }
+
+    /// Where focus goes first in the bar at the top: not to what closes the book.
+    fn first_above(&self) -> Option<NodeId> {
+        self.above.get(1).or(self.above.first()).copied()
+    }
+
+    /// Focus is somewhere else now. From across the room the bars go away as the page is gone back to. `true`: the
+    /// screen changes with it.
+    pub fn gone_to(&mut self, to: NodeId) -> bool {
+        let away = self.above.contains(&to) || self.strip.contains(&to) || self.beside.contains(&to) || to == id("seek");
+        let back = std::mem::replace(&mut self.away, away) && to == Self::page();
+        let gone = back && self.afar && self.bars && self.panel == Panel::None;
+        self.bars &= !gone;
+        gone
+    }
+
+    /// Brings the bars back for a remote or a controller, and goes to them.
+    fn show_bars(&mut self, ask: &mut Ask) {
+        self.bars = true;
+        let first = if self.book.contents().is_empty() { "find-open" } else { "contents" };
+        ask.focus(id(first));
     }
 
     /// How hard the pen is pressed.
@@ -1682,7 +1757,7 @@ impl Reading {
     }
 
     /// Back closes what is open first. `false`: nothing is, so the book closes.
-    pub fn back(&mut self) -> bool {
+    pub fn back(&mut self, ask: &mut Ask) -> bool {
         if self.panel != Panel::None {
             self.panel = Panel::None;
         } else if self.hand.is_some() {
@@ -1691,6 +1766,9 @@ impl Reading {
             self.unselect();
         } else if self.zoom > 1.0 {
             (self.zoom, self.jump) = (1.0, true);
+        } else if self.afar && self.bars && self.away {
+            (self.bars, self.away) = (false, false);
+            ask.focus(Self::page());
         } else {
             return false;
         }
@@ -1723,6 +1801,7 @@ impl Reading {
                 let to = to.clamp(0.0, self.book.len() as f64 - 0.001);
                 self.go(work, move |b| async move { b.go(to).await.map(|()| true) });
             }
+            Event::Up if self.afar && focused == Some(Self::page()) && !self.scrolls() => self.show_bars(ask),
             Event::Left => return Some(self.turn(back, work, look)),
             Event::Right => return Some(self.turn(on, work, look)),
             // In a scrolled chapter, up and down on the page scroll it.
@@ -1817,6 +1896,7 @@ impl Reading {
         match name {
             "more" => self.open(Panel::More, ask),
             "close" => return Asks::Close,
+            "next" if self.afar => self.show_bars(ask),
             "next" => return self.turn(Turn::Next, work, look),
             "display" => self.open(Panel::Display, ask),
             "note-go" => {
