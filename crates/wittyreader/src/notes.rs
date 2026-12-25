@@ -77,6 +77,10 @@ pub struct Of {
     pub author: String,
     /// The name of its file, without its folder.
     pub file: String,
+    /// The print of its file, by which it is known whatever it is called.
+    pub print: String,
+    /// How large its file is.
+    pub size: u64,
     /// What was written on it.
     pub notes: Vec<Mark>,
 }
@@ -113,6 +117,26 @@ impl Backup {
 /// Whether two marks are the same one, on whatever device each was made.
 pub fn same(a: &Mark, b: &Mark) -> bool {
     a.kind == b.kind && a.chapter == b.chapter && a.quote == b.quote && a.data == b.data && (a.pos - b.pos).abs() < 1e-3
+}
+
+/// What becomes of a mark that is brought in.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Joined {
+    /// It isn't here yet.
+    New,
+    /// It is here already. Words that were written here are never written over.
+    There,
+    /// The mark with this number is the same one, without the words the other has.
+    Fuller(i64),
+}
+
+/// Compares a mark that is brought in with those that are here.
+pub fn joined(have: &[Mark], m: &Mark) -> Joined {
+    match have.iter().find(|h| same(h, m)) {
+        None => Joined::New,
+        Some(h) if h.note.trim().is_empty() && !m.note.trim().is_empty() => Joined::Fuller(h.id),
+        Some(_) => Joined::There,
+    }
 }
 
 /// When a mark was made. Some modules count in milliseconds.
@@ -263,6 +287,16 @@ mod tests {
         assert_eq!(whole_words("The tide went out."), "The tide went out.");
         assert_eq!(whole_words("word"), "word");
         assert_eq!(whole_words(""), "");
+    }
+
+    #[test]
+    fn a_mark_that_is_brought_in_never_writes_over_words_and_fills_empty_ones() {
+        let (bare, mine, theirs) =
+            (note("highlight", "a", "").mark, note("highlight", "a", "mine").mark, note("highlight", "a", "theirs").mark);
+        assert_eq!(joined(&[], &theirs), Joined::New);
+        assert_eq!(joined(std::slice::from_ref(&mine), &theirs), Joined::There);
+        assert_eq!(joined(&[Mark { id: 4, ..bare.clone() }], &theirs), Joined::Fuller(4));
+        assert_eq!(joined(&[mine], &bare), Joined::There);
     }
 
     #[test]
