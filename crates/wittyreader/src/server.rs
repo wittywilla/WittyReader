@@ -557,6 +557,13 @@ impl Library {
         })
     }
 
+    /// Deletes every copy from every server. The notes on them stay.
+    pub fn drop_every_copy(&self) -> Result<(), String> {
+        self.far_change(|f| f.getting.clear());
+        let wrong: Vec<String> = self.kept().copies.iter().filter_map(|c| self.drop_one(c).err()).collect();
+        if wrong.is_empty() { Ok(()) } else { Err(wrong.join(" ")) }
+    }
+
     /// The copy a file is, if it is one.
     pub fn copy_at(&self, file: &Path) -> Option<Copy> {
         self.kept().copies.into_iter().find(|c| c.file == file)

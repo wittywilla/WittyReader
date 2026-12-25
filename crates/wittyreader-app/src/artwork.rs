@@ -112,7 +112,7 @@ pub fn decode(bytes: &[u8], size: (u32, u32)) -> Option<Decoded> {
 /// Gives a page its paper's colours: what is white becomes the ground, what is black the words, and what is
 /// between lies between them by how light it was.
 fn recolour(rgba: &mut [u8], (ground, words): ([u8; 3], [u8; 3])) {
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         let light = (u32::from(pixel[0]) * 54 + u32::from(pixel[1]) * 183 + u32::from(pixel[2]) * 19) >> 8;
         for (channel, (g, w)) in pixel.iter_mut().zip(ground.into_iter().zip(words)) {
             *channel = ((u32::from(g) * light + u32::from(w) * (255 - light)) / 255) as u8;
@@ -156,7 +156,6 @@ fn draw(bytes: &[u8], size: (u32, u32)) -> Option<Decoded> {
         use resvg::{tiny_skia, usvg};
         let resolvers = usvg::Resolvers {
             image_href: usvg::ImageHrefResolver { resolve_data: Box::new(|_, _, _, _| None), resolve_string: Box::new(|_, _, _| None) },
-            ..usvg::Resolvers::default()
         };
         let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default(), &resolvers)
             .map_err(|e| log::warn!("A drawing that can't be read: {e}"))
@@ -180,7 +179,7 @@ fn draw(bytes: &[u8], size: (u32, u32)) -> Option<Decoded> {
 
 /// Puts white behind what is clear in a picture.
 fn on_white(rgba: &mut [u8]) {
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         let a = u32::from(pixel[3]);
         for channel in &mut pixel[..3] {
             *channel = ((u32::from(*channel) * a + 255 * (255 - a) + 127) / 255) as u8;

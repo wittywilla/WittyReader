@@ -18,7 +18,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use witty_app::{Look, Place};
+use witty_app::{Look, Place, Turn};
 use witty_page::{Chrome, Deed, Outcome, Page, Space};
 use witty_paint::{Pictures, Text};
 use witty_scene::{Action, Direction, NodeId, Rgba, Scene};
@@ -94,6 +94,8 @@ pub struct Window {
     speaker: Option<Box<dyn Speaker>>,
     /// What the person is using now.
     held: witty_shell::Hand,
+    /// They press with a finger or a pen, not with a mouse.
+    touches: bool,
 }
 
 #[cfg(test)]
@@ -162,22 +164,6 @@ fn lowered(room: &Space, scene: &Scene) -> Option<Space> {
     (over > 0.0).then_some(room)
 }
 
-/// The way to the button that clears a search box, and back. It lies on the box, so that nothing that only looks for what
-/// stands beside the box finds it.
-fn clears(scene: &Scene, from: NodeId, direction: Direction) -> Option<NodeId> {
-    let is_box = |n: &witty_scene::Node| n.access.as_ref().is_some_and(|a| a.role == witty_scene::Role::SearchField);
-    let here = scene.node(from)?;
-    let stops = || scene.nodes.iter().filter(|n| n.focus.is_some() && n.id != from && n.scroller == here.scroller);
-    let on = |a: &witty_scene::Rect, b: &witty_scene::Rect| {
-        a.x >= b.x - 1.0 && a.right() <= b.right() + 1.0 && a.y >= b.y - 1.0 && a.bottom() <= b.bottom() + 1.0
-    };
-    match direction {
-        Direction::Right if is_box(here) => stops().find(|n| on(&n.rect, &here.rect)).map(|n| n.id),
-        Direction::Left if !is_box(here) => stops().find(|n| is_box(n) && on(&here.rect, &n.rect)).map(|n| n.id),
-        _ => None,
-    }
-}
-
 fn against(direction: Direction) -> Option<Direction> {
     Some(match direction {
         Direction::Up => Direction::Down,
@@ -232,6 +218,7 @@ impl Window {
             locale: sys_locale::get_locale().unwrap_or_else(|| "en".into()),
             speaker: None,
             held: witty_shell::Hand::Pointer,
+            touches: false,
         }
     }
 
@@ -498,6 +485,21 @@ impl Window {
         ask.refresh();
     }
 
+    /// Wears a theme of the person's that is new or was changed. An empty ID is the Look's own.
+    fn wear_own(&mut self, id: String, ask: &mut Ask) {
+        self.shelf.themes = themes::all(&self.data);
+        // It may look other than before under the same name.
+        self.themed = None;
+        self.change(
+            |k| {
+                // A theme that is chosen is worn, whatever the system is set to.
+                k.matches &= id.is_empty();
+                k.theme = id;
+            },
+            ask,
+        );
+    }
+
     /// Has a file or files chosen, one of the app's own dialogs.
     fn choose(&self, title: &str) -> rfd::FileDialog {
         rfd::FileDialog::new().set_title(title)
@@ -557,31 +559,29 @@ impl Window {
                     self.say(format!("The folder can't be opened: {e}"), true, ask);
                 }
             }
-            "exportNotes" | "exportBook" | "exportBookFile" | "backup" => {
-                let one = matches!(op, "exportBook" | "exportBookFile");
+            "exportNotes" | "exportNotesFile" | "exportBook" | "exportBookFile" | "backup" => {
+                let one = op.starts_with("exportBook");
                 let only = book.as_ref().map(|b| b.key.clone()).filter(|_| one);
                 let name = book.as_ref().filter(|_| one).map_or("Notes".to_owned(), |b| format!("{} notes", file_name(&b.title)));
                 // What the page of notes shows is what is written out.
-                let asked = self.trail.last().filter(|_| op == "exportNotes").map(|e| pages::split(&e.route).1).unwrap_or_default();
+                let shows = matches!(op, "exportNotes" | "exportNotesFile");
+                let asked = self.trail.last().filter(|_| shows).map(|e| pages::split(&e.route).1).unwrap_or_default();
                 let meanings = self.shelf.kept.meanings.clone();
-                let file = matches!(op, "backup" | "exportBookFile");
+                let file = !matches!(op, "exportNotes" | "exportBook");
                 if let Some(work) = &self.work {
                     work.start(async move {
-                        if file {
-                            return match library.backup(only.as_deref()).await {
-                                Ok(bytes) => {
-                                    let name = if only.is_some() { format!("{name}.json") } else { "WittyReader notes.json".into() };
-                                    Done::Save(name, bytes)
-                                }
-                                Err(e) => Done::Say(Err(e)),
-                            };
-                        }
                         let all = library.read_notes(only.as_deref()).await;
                         let shown = notes::filtered(&all, &asked);
                         if shown.is_empty() {
-                            return Done::Say(Ok("There are no notes to export yet.".into()));
+                            return Done::Say(Ok("There are no notes to save.".into()));
                         }
-                        Done::Save(format!("{name}.md"), notes::markdown(shown, &meanings).into_bytes())
+                        if !file {
+                            return Done::Save(format!("{name}.md"), notes::markdown(shown, &meanings).into_bytes());
+                        }
+                        match library.backup(shown.into_iter().cloned().collect()).await {
+                            Ok(bytes) => Done::Save(format!("{name}.json"), bytes),
+                            Err(e) => Done::Say(Err(e)),
+                        }
                     });
                 }
             }
@@ -606,13 +606,57 @@ impl Window {
                 let Some(file) = self.choose("Bring in a theme").add_filter("Themes", &["zip"]).pick_file() else { return };
                 match themes::bring(&self.data, &file) {
                     Ok(id) => {
-                        self.shelf.themes = themes::all(&self.data);
-                        // Its look may be an older one's of the same name.
-                        self.themed = None;
-                        self.change(|k| k.theme = id, ask);
+                        self.wear_own(id, ask);
                         self.say("The app wears it now.", false, ask);
                     }
                     Err(e) => self.say(e, true, ask),
+                }
+            }
+            "makeTheme" => match themes::begin(&self.data, &self.theme) {
+                Ok(id) => {
+                    self.wear_own(id, ask);
+                    self.go(pages::THEME, ask);
+                }
+                Err(e) => self.say(e, true, ask),
+            },
+            "exportTheme" => {
+                if let (Some((name, bytes)), Some(work)) = (themes::packed(&self.data, &self.shelf.kept.theme), &self.work) {
+                    work.start(async move { Done::Save(format!("{}.zip", file_name(&name)), bytes) });
+                }
+            }
+            "removeTheme" => {
+                let id = self.shelf.kept.theme.clone();
+                match themes::remove(&self.data, &id) {
+                    Ok(()) => {
+                        self.wear_own(String::new(), ask);
+                        self.back(ask);
+                        self.say("The theme is deleted.", false, ask);
+                    }
+                    Err(e) => self.say(e, true, ask),
+                }
+            }
+            "dropCopies" => work(self, Box::pin(async move { library.drop_every_copy().map(|()| "The copies are deleted.".into()) })),
+            "set" if given("name") == "server" => {
+                let id = given("value");
+                self.far(|l| async move {
+                    l.far_use(&id).await;
+                    l.far_look("", "").await;
+                });
+            }
+            "set" if given("name").starts_with("theme-") => {
+                let (name, id) = (given("name"), self.shelf.kept.theme.clone());
+                match themes::alter(&self.data, &id, &name["theme-".len()..], &given("value")) {
+                    Ok((id, said)) => {
+                        self.wear_own(id, ask);
+                        if !said.is_empty() {
+                            self.say(said, false, ask);
+                        }
+                    }
+                    Err(e) => {
+                        // What was typed or chosen isn't kept: the page shows what is.
+                        self.trail.iter_mut().for_each(Entry::stale);
+                        self.say(e, true, ask);
+                    }
                 }
             }
             "set" => {
@@ -665,13 +709,6 @@ impl Window {
             "serverPair" => self.far(|l| async move { l.far_pair().await }),
             "serverCancel" => library.far_cancel(),
             "serverAdd" => library.far_add(),
-            "serverUse" => {
-                let id = given("id");
-                self.far(|l| async move {
-                    l.far_use(&id).await;
-                    l.far_look("", "").await;
-                });
-            }
             "serverMore" => self.far(|l| async move { l.far_more().await }),
             "serverLeave" => work(self, Box::pin(async move { library.far_leave().await })),
             "serverSync" => work(
@@ -1034,6 +1071,7 @@ impl Window {
                             book.count(work);
                         }
                         book.holds(self.held);
+                        book.touched_with(self.touches);
                         ask.title(format!("{} – WittyReader", book.title()));
                         if let (Some(mark), Some(work)) = (self.mark.take(), &self.work) {
                             book.show(mark, work);
@@ -1321,9 +1359,6 @@ impl App for Window {
         if page.is_asking() {
             return None;
         }
-        if let Some(to) = clears(scene, from, direction) {
-            return Some(to);
-        }
         let Some(chrome) = self.chrome.as_ref().filter(|c| c.is_shown()) else {
             return page.next(scene, from, direction);
         };
@@ -1356,6 +1391,13 @@ impl App for Window {
     fn in_hand(&mut self, hand: witty_shell::Hand) -> bool {
         self.held = hand;
         self.reading.as_mut().is_some_and(|book| book.holds(hand))
+    }
+
+    fn pressed_with(&mut self, pointer: witty_shell::Pointer) {
+        self.touches = pointer != witty_shell::Pointer::Mouse;
+        if let Some(book) = &mut self.reading {
+            book.touched_with(self.touches);
+        }
     }
 
     fn focused(&mut self, scene: &Scene, id: NodeId) -> bool {
@@ -1403,7 +1445,7 @@ impl App for Window {
     fn grabbed(&mut self, id: NodeId, x: f32, y: f32, done: bool, ask: &mut Ask) {
         let look = self.look(true);
         if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
-            book.grabbed(id, x, y, done, work, &look, ask);
+            book.grabbed(id, (x, y), done, work, &look, ask);
         }
     }
 
@@ -1500,6 +1542,22 @@ impl App for Window {
                 return false;
             }
             Event::Back => return self.back(ask),
+            // Space presses what has focus, as everywhere. On the page of a book it turns it.
+            Event::Key { key: Key::Named(NamedKey::Space), shift, ctrl: false, .. } => {
+                let on_page = self.focused.is_none_or(|id| id == Reading::page());
+                if !on_page || self.reading.is_none() {
+                    ask.press(NamedKey::Enter);
+                    return true;
+                }
+                let look = self.look(true);
+                if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
+                    let asks = book.turn(if *shift { Turn::Back } else { Turn::Next }, work, &look);
+                    self.asks(asks, ask);
+                    ask.refresh();
+                }
+                return true;
+            }
+            Event::Key { key: Key::Char('['), ctrl: true, .. } => return self.back(ask),
             Event::Key { key: Key::Char(c), ctrl: true, .. } => match c {
                 'o' => {
                     self.command("addFiles", "", &Default::default(), ask);

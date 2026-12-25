@@ -7,8 +7,8 @@
 use crate::{
     dictionary::Dictionaries,
     identity::{self, Prints, Record},
-    kept::Kept,
-    notes::{self, Backup, Note, Of},
+    kept::{Away, Kept},
+    notes::{self, Backup, Joined, Note, Of},
     reader::{Opened, Reader, Refusal},
     server::{Far, Link},
     themes::{self, Named},
@@ -96,8 +96,30 @@ pub struct Shelf {
     pub far: Far,
     /// The voices of this device, once they were asked for.
     pub voices: Vec<Voice>,
-    /// What the app takes up on this device: its copies from a server, and all else it keeps, in bytes.
-    pub storage: (u64, u64),
+    /// What takes up space on this device.
+    pub storage: Storage,
+}
+
+/// What takes up space on this device, in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Storage {
+    /// The person's own files, which the app only reads.
+    pub books: u64,
+    /// The copies from their servers.
+    pub copies: u64,
+    /// Their notes, places and settings.
+    pub notes: u64,
+    /// Covers and pages that were made ready.
+    pub covers: u64,
+    /// Themes, dictionaries and what the app writes down for when something goes wrong.
+    pub other: u64,
+}
+
+impl Storage {
+    /// What the app itself takes: all but the person's own files.
+    pub fn own(&self) -> u64 {
+        self.copies + self.notes + self.covers + self.other
+    }
 }
 
 /// A voice of the system.
@@ -247,6 +269,11 @@ fn format(file: &Path) -> &'static str {
     }
 }
 
+/// Whether a file is a comic.
+pub fn is_comic(file: &Path) -> bool {
+    format(file) == "comic"
+}
+
 /// A path the one way the app writes it: a folder that is reached by a link is named as what it leads to, the
 /// same as the modules name it. A file that is gone keeps its name in the folder it was in.
 fn whole(path: &Path) -> PathBuf {
@@ -282,6 +309,20 @@ fn headings(opened: &Opened) -> std::collections::BTreeMap<usize, String> {
     out
 }
 
+/// Gives an open book what another copy of it has.
+async fn tell(book: &witty_app::Book, how: &identity::Settled) -> Result<(), Problem> {
+    for mark in &how.add {
+        book.add_mark(mark).await?;
+    }
+    for (id, mark) in &how.change {
+        book.change_mark(*id, &mark.color, &mark.note).await?;
+    }
+    for id in &how.remove {
+        book.remove_mark(*id).await?;
+    }
+    Ok(())
+}
+
 /// How many bytes the files of a folder take, without following links out of it.
 fn taken(folder: &Path, deep: usize) -> u64 {
     let list = std::fs::read_dir(folder).into_iter().flatten().flatten();
@@ -291,6 +332,12 @@ fn taken(folder: &Path, deep: usize) -> u64 {
         _ => 0,
     })
     .sum()
+}
+
+/// How many bytes the modules' own copies of covers and pages take: what is in their folders named `cache`.
+fn made_ready(data: &Path) -> u64 {
+    let modules = std::fs::read_dir(data.join("modules")).into_iter().flatten().flatten();
+    modules.map(|m| taken(&m.path().join("module").join("cache"), 6)).sum()
 }
 
 fn said(p: &Problem) -> String {
@@ -438,24 +485,39 @@ impl Library {
         &self.0.reader.modules()[module].manifest().id
     }
 
-    /// Keeps a second time what is written in a book, by what is in its file.
-    fn remember(&self, file: &Path, module: usize, item: &str, marks: &[witty_app::Mark]) {
-        let Some((print, size)) = self.print(file) else { return };
+    /// Keeps a second time what is written in a book, by what is in its file, and gives everything that is written in
+    /// the book. That is more than this item has when another copy of the file was read since.
+    fn remember(&self, file: &Path, module: usize, item: &str, marks: Vec<witty_app::Mark>) -> (Vec<witty_app::Mark>, Record) {
+        let Some((print, size)) = self.print(file) else { return (marks, Record::default()) };
         let data = self.0.reader.data();
-        let before = identity::record(data, &print);
-        // A book nothing was ever written in needs no record.
-        if marks.is_empty() && before.is_none() {
-            return;
+        let module = self.module_id(module);
+        let mut record = match identity::record(data, &print) {
+            // Another copy was read last: this one is told when it is opened.
+            Some(r) if r.item != item || r.module != module => return (r.with(&marks), r),
+            Some(r) => r,
+            // A book nothing was ever written in needs no record.
+            None if marks.is_empty() => return (marks, Record::default()),
+            None => Record { module: module.to_owned(), item: item.to_owned(), path: file.to_owned(), size, ..Record::default() },
+        };
+        if record.marks != marks {
+            record.saw(marks.clone());
+            if let Err(e) = identity::keep(data, &print, &record) {
+                log::warn!("{e}");
+            }
         }
-        // A copy that was never opened doesn't say that the notes are gone.
-        if marks.is_empty() && before.as_ref().is_some_and(|r| r.item != item) {
-            return;
-        }
-        let before = before.unwrap_or_default();
-        let (place, headings) = (before.place, before.headings);
-        let module = self.module_id(module).to_owned();
-        let record = Record { module, item: item.to_owned(), path: file.to_owned(), size, place, headings, marks: marks.to_vec() };
-        if let Err(e) = identity::keep(data, &print, &record) {
+        (marks, record)
+    }
+
+    /// Notes that are brought in are wanted again, whatever was deleted before.
+    fn recall(&self, file: &Path, wanted: &[witty_app::Mark]) {
+        let Some((print, _)) = self.print(file) else { return };
+        let data = self.0.reader.data();
+        let Some(mut record) = identity::record(data, &print) else { return };
+        let before = record.gone.len();
+        record.gone.retain(|m| !wanted.iter().any(|w| notes::same(w, m)));
+        if record.gone.len() != before
+            && let Err(e) = identity::keep(data, &print, &record)
+        {
             log::warn!("{e}");
         }
     }
@@ -492,26 +554,24 @@ impl Library {
         }
         record.headings = headings;
         if !record.item.is_empty() {
-            if opened.book.keeps_marks() {
-                for mark in identity::missing(&record, &opened.book.marks()) {
-                    if let Err(p) = opened.book.add_mark(&mark).await {
-                        // The record stays as it is, so they are tried again the next time.
-                        log::warn!("A note of a moved book can't be kept: {}", said(&p));
-                        return;
-                    }
-                }
+            if !opened.book.keeps_marks() && !record.marks.is_empty() {
+                return;
             }
+            if let Err(p) = tell(&opened.book, &identity::settle(&record, &opened.book.marks())).await {
+                // The record stays as it is, so it is tried again the next time.
+                log::warn!("The notes of a moved book can't be brought along: {}", said(&p));
+                return;
+            }
+            // The person goes on where they stopped last, in whichever copy that was.
             if record.place > 0.0
-                && opened.book.place().0 <= 0.0
+                && (record.place - opened.book.place().0).abs() > 1e-6
                 && let Err(p) = opened.book.go(record.place).await
             {
                 log::warn!("The place in a moved book can't be found: {}", said(&p));
             }
         }
         (record.module, record.item, record.path, record.size) = (module, opened.item.clone(), file.to_owned(), size);
-        if opened.book.keeps_marks() {
-            record.marks = opened.book.marks();
-        }
+        record.saw(opened.book.marks());
         record.place = opened.book.place().0;
         if let Err(e) = identity::keep(data, &print, &record) {
             log::warn!("{e}");
@@ -594,7 +654,13 @@ impl Library {
         let hidden: HashSet<&Path> = kept.hidden.iter().map(PathBuf::as_path).collect();
         let own: HashMap<&Path, &crate::kept::File> = kept.files.iter().map(|f| (f.path.as_path(), f)).collect();
         let mut books = found;
-        books.retain(|b| !hidden.contains(b.file.as_path()) && (!b.alone || own.contains_key(b.file.as_path())));
+        // Another copy of a book that was taken out is that book too. Its print is asked for only where its size fits.
+        let away = |file: &Path| {
+            hidden.contains(file)
+                || kept.away.iter().any(|a| std::fs::metadata(file).is_ok_and(|m| m.len() == a.size))
+                    && self.print(file).is_some_and(|(print, _)| kept.away.iter().any(|a| a.print == print))
+        };
+        books.retain(|b| (!b.alone || own.contains_key(b.file.as_path())) && !away(&b.file));
         for b in &mut books {
             if let Some(f) = own.get(b.file.as_path()) {
                 b.opened = b.opened.max(f.opened);
@@ -618,6 +684,9 @@ impl Library {
             ..Shown::default()
         }));
         self.once(&mut books);
+        let copied: HashSet<&Path> = kept.copies.iter().map(|c| c.file.as_path()).collect();
+        let own = books.iter().filter(|b| !b.missing && !copied.contains(b.file.as_path()));
+        let taken_by_books: u64 = own.filter_map(|b| std::fs::metadata(&b.file).ok()).map(|m| m.len()).sum();
         Shelf {
             books,
             folders: self.folders(),
@@ -629,8 +698,14 @@ impl Library {
             far: self.far(),
             voices: Vec::new(),
             storage: {
-                let copies: u64 = kept.copies.iter().filter_map(|c| std::fs::metadata(&c.file).ok()).map(|m| m.len()).sum();
-                (copies, taken(self.0.reader.data(), 6).saturating_sub(copies))
+                let size = |f: &Path| std::fs::metadata(f).map_or(0, |m| m.len());
+                let data = self.0.reader.data();
+                let copies: u64 = kept.copies.iter().map(|c| size(&c.file)).sum();
+                let covers = made_ready(data);
+                let modules = taken(&data.join("modules"), 8).saturating_sub(covers);
+                let notes = modules + taken(&data.join("books"), 1) + size(&data.join("reader.json"));
+                let all = taken(data, 9);
+                Storage { books: taken_by_books, copies, notes, covers, other: all.saturating_sub(copies + covers + notes) }
             },
             kept,
         }
@@ -661,8 +736,9 @@ impl Library {
             match self.know(&path).await {
                 Ok(i) => {
                     let e = self.0.reader.modules()[i].entries().await.unwrap_or_default().into_iter().find(|e| whole(&e.file) == path);
+                    let print = self.print(&path);
                     let mut kept = self.locked();
-                    kept.hidden.retain(|p| *p != path);
+                    kept.back(&path, print.as_ref().map(|(print, _)| print.as_str()));
                     let f = kept.at(&path);
                     if let Some(e) = e {
                         (f.title, f.author) = (e.title, e.author);
@@ -716,10 +792,16 @@ impl Library {
         if let Some(copy) = self.copy_at(file) {
             return self.drop_one(&copy);
         }
+        let print = self.print(file);
         self.change(|k| {
-            k.files.retain(|f| f.path != file);
+            // Every copy of it goes, or the next one would stand there in its place.
+            k.files.retain(|f| f.path != file && print.as_ref().is_none_or(|(print, _)| f.print != *print));
             if !alone {
                 k.hidden.push(file.to_owned());
+            }
+            if let Some((print, size)) = print {
+                k.away.retain(|a| a.print != print);
+                k.away.push(Away { print, size });
             }
         })
     }
@@ -739,7 +821,7 @@ impl Library {
         let entry = self.0.reader.modules()[opened.module].entry(&opened.item).await.ok();
         let print = self.print(&file);
         let kept = self.change(|k| {
-            k.hidden.retain(|p| *p != file);
+            k.back(&file, print.as_ref().map(|(print, _)| print.as_str()));
             let f = k.at(&file);
             f.opened = Some(Timestamp::now());
             f.title = opened.book.title().to_owned();
@@ -776,7 +858,12 @@ impl Library {
     /// Reads the notes of the books that were opened, or of one, and gives them in the order of the books.
     pub async fn read_notes(&self, only: Option<&str>) -> Vec<Note> {
         let mut books = self.shelf().await.books;
-        books.retain(|b| only.map_or(b.opened.is_some() || b.reached > 0.0 || b.done, |k| b.key == k));
+        // Notes that were brought in may be of a book nobody opened here yet.
+        let noted: HashSet<PathBuf> = match only {
+            Some(_) => HashSet::new(),
+            None => identity::records(self.0.reader.data()).into_iter().filter(|(_, r)| !r.marks.is_empty()).map(|(_, r)| r.path).collect(),
+        };
+        books.retain(|b| only.map_or(b.opened.is_some() || b.reached > 0.0 || b.done || noted.contains(&b.file), |k| b.key == k));
         books.sort_by_cached_key(|b| (b.title.to_lowercase(), b.key.clone()));
         let mut out = Vec::new();
         for b in books {
@@ -789,19 +876,13 @@ impl Library {
                 }
             };
             marks.sort_by(|a, b| a.pos.total_cmp(&b.pos).then(a.id.cmp(&b.id)));
-            self.remember(&b.file, *module, item, &marks);
-            let record = self.print(&b.file).and_then(|(print, _)| identity::record(self.0.reader.data(), &print)).unwrap_or_default();
-            // A module that names the book by another id than before has none of them until it is opened again:
-            // they are shown as they were kept by what is in the file.
-            if marks.is_empty() && record.item != *item {
-                marks = record.marks;
-            }
+            let (marks, record) = self.remember(&b.file, *module, item, marks);
             let headings = record.headings;
             out.extend(marks.into_iter().map(|mark| Note {
                 key: b.key.clone(),
                 title: b.title.clone(),
                 author: b.author.clone(),
-                heading: headings.get(&mark.chapter).cloned().unwrap_or_default(),
+                heading: headings.range(..=mark.chapter).next_back().map(|(_, h)| h.trim().to_owned()).unwrap_or_default(),
                 pages: b.format != "book",
                 mark,
             }));
@@ -814,15 +895,16 @@ impl Library {
         out
     }
 
-    /// The notes of one book or of every book, as a file that another device takes in.
-    pub async fn backup(&self, only: Option<&str>) -> Result<Vec<u8>, String> {
-        let (notes, books) = (self.read_notes(only).await, self.shelf().await.books);
+    /// Notes as a file that another device takes in. They have to be in the order of their books.
+    pub async fn backup(&self, notes: Vec<Note>) -> Result<Vec<u8>, String> {
+        let books = self.shelf().await.books;
         let mut out: Vec<Of> = Vec::new();
         let mut last = String::new();
         for n in notes {
             if n.key != last {
-                let file = books.iter().find(|b| b.key == n.key).map(|b| file_name(&b.file)).unwrap_or_default();
-                out.push(Of { title: n.title, author: n.author, file, notes: Vec::new() });
+                let path = books.iter().find(|b| b.key == n.key).map(|b| b.file.as_path()).unwrap_or(Path::new(""));
+                let (print, size) = self.print(path).unwrap_or_default();
+                out.push(Of { title: n.title, author: n.author, file: file_name(path), print, size, notes: Vec::new() });
                 last = n.key;
             }
             out.last_mut().expect("one was just added").notes.push(n.mark);
@@ -837,24 +919,42 @@ impl Library {
         let lower = |s: &str| s.trim().to_lowercase();
         let (mut added, mut there, mut absent) = (0, 0, Vec::new());
         for of in from.books {
+            // What is in the file says it best. A book that was saved anew goes by its name and its title.
+            let exact = |b: &&Shown| {
+                of.size > 0
+                    && std::fs::metadata(&b.file).is_ok_and(|m| m.len() == of.size)
+                    && self.print(&b.file).is_some_and(|(print, _)| print == of.print)
+            };
             let named = |b: &&Shown| lower(&file_name(&b.file)) == lower(&of.file) && !of.file.is_empty();
             let titled = |b: &&Shown| lower(&b.title) == lower(&of.title) && lower(&b.author) == lower(&of.author);
-            let book =
-                books.iter().find(|b| named(b) && titled(b)).or_else(|| books.iter().find(titled)).or_else(|| books.iter().find(named));
-            let Some((module, item)) = book.and_then(|b| b.from.as_ref()) else {
+            let book = books
+                .iter()
+                .find(exact)
+                .or_else(|| books.iter().find(|b| named(b) && titled(b)))
+                .or_else(|| books.iter().find(titled))
+                .or_else(|| books.iter().find(named));
+            let Some((file, (module, item))) = book.and_then(|b| Some((&b.file, b.from.as_ref()?))) else {
                 absent.push(of.title);
                 continue;
             };
             let app = &self.0.reader.modules()[*module];
             let mut have = app.marks(item).await.map_err(|p| said(&p))?;
+            self.recall(file, &of.notes);
             for m in of.notes {
-                if have.iter().any(|h| notes::same(h, &m)) {
+                let how = notes::joined(&have, &m);
+                if how == Joined::There {
                     there += 1;
                     continue;
                 }
                 have.push(app.add_mark(item, &m).await.map_err(|p| said(&p))?);
                 added += 1;
+                // The one without words goes only once the one with words is there.
+                if let Joined::Fuller(id) = how {
+                    app.remove_mark(item, id).await.map_err(|p| said(&p))?;
+                    have.retain(|h| h.id != id);
+                }
             }
+            self.remember(file, *module, item, have);
         }
         let mut out = format!("{added} {} added", if added == 1 { "note" } else { "notes" });
         if there > 0 {

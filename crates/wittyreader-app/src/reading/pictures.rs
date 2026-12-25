@@ -43,7 +43,7 @@ impl Reading {
     }
 
     /// Whether its pages are read from the right.
-    pub(super) fn from_right(&self) -> bool {
+    pub(super) fn reads_from_right(&self) -> bool {
         match self.how.side {
             Side::Book => self.book.right_to_left(),
             Side::Left => false,
@@ -56,7 +56,7 @@ impl Reading {
         let made = self.made_for.entry(page).or_insert_with(|| library::address(module, &make(page))).clone();
         match self.light.paper.colours() {
             // Only a paper's own pages take the colours: the art of a comic is left as it was made.
-            Some(_) if !self.sizes.is_empty() => format!("{made}#paper={}", self.paper_name()),
+            Some(_) if !self.comic => format!("{made}#paper={}", self.paper_name()),
             _ => made,
         }
     }
@@ -65,7 +65,7 @@ impl Reading {
         if let Some((w, h)) = self.sizes.get(page) {
             return w / h;
         }
-        // A comic says no sizes: what was read of the page does.
+        // A module that says no sizes in time: what was read of the page does.
         let known = self.made_for.get(&page).and_then(|url| a.art.size(url));
         known.map_or(arrange::USUAL, |(w, h)| f32::from(w) / f32::from(h).max(1.0))
     }
@@ -84,7 +84,7 @@ impl Reading {
         let before = self.arranged.size;
         self.arranged = match self.layout() {
             Layout::Scroll => arrange::strip(self.how.fit, pages, room, aspect),
-            layout => arrange::pages(layout, self.how.fit, self.page, pages, room, self.from_right(), aspect),
+            layout => arrange::pages(layout, self.how.fit, self.page, pages, room, self.reads_from_right(), aspect),
         };
         let resized = std::mem::replace(&mut self.high, self.area.h) != self.area.h;
         if std::mem::take(&mut self.jump) {
@@ -94,7 +94,7 @@ impl Reading {
                 _ => (0.0, 0.0),
             };
             // A page that is read from the right starts at its right edge.
-            if self.from_right() {
+            if self.reads_from_right() {
                 self.pan.0 = self.area.w - self.arranged.size.0;
             }
         } else if (resized || before != self.arranged.size)
@@ -199,7 +199,7 @@ impl Reading {
                     width: k.w * by,
                     opacity: k.o.clamp(0.0, 1.0),
                     color: m.color.clone(),
-                    points: k.pts.chunks_exact(3).map(|p| [r.x + p[0] * by, r.y + p[1] * by, p[2]]).collect(),
+                    points: k.pts.as_chunks::<3>().0.iter().map(|p| [r.x + p[0] * by, r.y + p[1] * by, p[2]]).collect(),
                 });
             }
         }
@@ -253,7 +253,7 @@ impl Reading {
         };
         match target {
             Some(p) => {
-                self.to_page(p, a);
+                self.turn_to_page(p, a);
                 None
             }
             None => Some(if to == Turn::Next { "That was the last page." } else { "That is the first page." }.into()),
@@ -261,7 +261,7 @@ impl Reading {
     }
 
     /// Goes to a page and keeps it.
-    pub(super) fn to_page(&mut self, page: usize, work: &crate::work::Work) {
+    pub(super) fn turn_to_page(&mut self, page: usize, work: &crate::work::Work) {
         self.read_on(page);
         (self.page, self.jump) = (page, true);
         self.go(work, move |b| async move { b.go(page as f64).await.map(|()| true) });
@@ -282,6 +282,6 @@ impl Reading {
     pub(super) fn pulled(&self, dx: f32, dy: f32) -> Option<Turn> {
         let fits = self.arranged.size.0 <= self.area.w + 0.5;
         (fits && dx.abs() > 60.0_f32.max(STILL) && dx.abs() > dy.abs())
-            .then(|| if (dx < 0.0) != self.from_right() { Turn::Next } else { Turn::Back })
+            .then(|| if (dx < 0.0) != self.reads_from_right() { Turn::Next } else { Turn::Back })
     }
 }

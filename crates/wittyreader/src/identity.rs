@@ -7,6 +7,7 @@
 //! The print is the SDK's (`witty_app::file_is`): the size, the first and the last 64 KiB. It is read again
 //! only when a file's size or time changed.
 
+use crate::notes::same;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -17,6 +18,8 @@ use witty_app::Mark;
 
 /// The most of one book's record that is read.
 const LARGEST: u64 = 64 << 20;
+/// The most deleted marks that are remembered of a book. The ones deleted longest ago go first.
+const MOST_GONE: usize = 2000;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -89,6 +92,8 @@ pub struct Record {
     pub place: f64,
     /// What they wrote on it.
     pub marks: Vec<Mark>,
+    /// What they deleted, so it doesn't come back from another copy of the file that still has it.
+    pub gone: Vec<Mark>,
     /// The headings of its chapters, by their number, as its contents name them.
     pub headings: std::collections::BTreeMap<usize, String>,
 }
@@ -130,9 +135,54 @@ pub fn keep(data: &Path, print: &str, record: &Record) -> Result<(), String> {
     witty_app::paths::write(&file, &bytes).map_err(|e| format!("The app can't keep its things: {e}"))
 }
 
-/// The marks of a record that a book doesn't have yet.
-pub fn missing(record: &Record, have: &[Mark]) -> Vec<Mark> {
-    record.marks.iter().filter(|m| !have.iter().any(|h| crate::notes::same(h, m))).cloned().collect()
+fn has(all: &[Mark], m: &Mark) -> bool {
+    all.iter().any(|a| same(a, m))
+}
+
+impl Record {
+    /// Takes over what the item the record is of has now. What it had and hasn't any more was deleted.
+    pub fn saw(&mut self, now: Vec<Mark>) {
+        let deleted: Vec<Mark> = self.marks.iter().filter(|m| !has(&now, m)).cloned().collect();
+        self.gone.extend(deleted);
+        self.gone.retain(|m| !has(&now, m));
+        self.gone.drain(..self.gone.len().saturating_sub(MOST_GONE));
+        self.marks = now;
+    }
+
+    /// What was written in the book when another item of it has these marks: the record's, and those the record
+    /// never heard of.
+    pub fn with(&self, other: &[Mark]) -> Vec<Mark> {
+        let new = other.iter().filter(|m| !has(&self.marks, m) && !has(&self.gone, m));
+        let mut all: Vec<Mark> = self.marks.iter().chain(new).cloned().collect();
+        all.sort_by(|a, b| a.pos.total_cmp(&b.pos).then(a.id.cmp(&b.id)));
+        all
+    }
+}
+
+/// What has to be done to another item of the same book, so that it has what the record has.
+#[derive(Debug, Default, PartialEq)]
+pub struct Settled {
+    /// The marks it doesn't have yet.
+    pub add: Vec<Mark>,
+    /// Its marks, by their number, that have other words or another colour: as they should be.
+    pub change: Vec<(i64, Mark)>,
+    /// Its marks, by their number, that were deleted since.
+    pub remove: Vec<i64>,
+}
+
+/// Compares another item's marks with the record, which is of the item that was read last and so is newer.
+pub fn settle(record: &Record, have: &[Mark]) -> Settled {
+    let change = |h: &Mark| {
+        let m = record.marks.iter().find(|m| same(m, h))?;
+        // Words are never replaced by none: they may have been brought in since.
+        let loses = m.note.trim().is_empty() && !h.note.trim().is_empty();
+        (!loses && (m.note != h.note || m.color != h.color)).then(|| (h.id, m.clone()))
+    };
+    Settled {
+        add: record.marks.iter().filter(|m| !has(have, m)).cloned().collect(),
+        change: have.iter().filter_map(change).collect(),
+        remove: have.iter().filter(|h| has(&record.gone, h) && !has(&record.marks, h)).map(|h| h.id).collect(),
+    }
 }
 
 #[cfg(test)]
@@ -158,6 +208,43 @@ mod tests {
         std::fs::write(d.join("c"), b"another book!!").unwrap();
         assert_ne!(prints.of(&d.join("c")).unwrap().0, first.0);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    fn mark(id: i64, quote: &str, note: &str) -> Mark {
+        Mark { id, kind: "highlight".into(), quote: quote.into(), note: note.into(), color: "yellow".into(), ..Mark::default() }
+    }
+
+    #[test]
+    fn what_was_deleted_in_one_copy_stays_deleted_in_the_other() {
+        let mut r = Record::default();
+        r.saw(vec![mark(1, "a lamp", ""), mark(2, "a door", "old")]);
+        // In the first copy the lamp's mark is deleted, and the door's gets other words.
+        r.saw(vec![mark(2, "a door", "new")]);
+        let second = [mark(7, "a lamp", ""), mark(8, "a door", "old"), mark(9, "a stair", "only here")];
+        let todo = settle(&r, &second);
+        assert_eq!((todo.add.len(), todo.remove.as_slice()), (0, [7].as_slice()));
+        assert_eq!((todo.change[0].0, todo.change[0].1.note.as_str()), (8, "new"));
+        let shown: Vec<String> = r.with(&second).into_iter().map(|m| m.quote).collect();
+        assert_eq!(shown, ["a door", "a stair"], "a copy that wasn't opened since doesn't bring it back in the list either");
+        // Written again, it is there again, everywhere.
+        r.saw(vec![mark(2, "a door", "new"), mark(3, "a lamp", "")]);
+        assert!(r.gone.is_empty());
+        assert_eq!(settle(&r, &second).remove, [0_i64; 0]);
+    }
+
+    #[test]
+    fn words_are_never_replaced_by_none() {
+        let mut r = Record::default();
+        r.saw(vec![mark(1, "a lamp", "")]);
+        assert_eq!(settle(&r, &[mark(4, "a lamp", "brought in")]), Settled::default());
+    }
+
+    #[test]
+    fn an_empty_copy_is_given_everything_and_takes_nothing_away() {
+        let mut r = Record::default();
+        r.saw(vec![mark(1, "a lamp", "mine")]);
+        assert_eq!(settle(&r, &[]).add.len(), 1);
+        assert_eq!(r.with(&[]).len(), 1);
     }
 
     #[test]

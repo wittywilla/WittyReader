@@ -55,7 +55,8 @@ fn main() {
     logs::keep(&data);
     let window = Kept::read_only(&data).window;
     let options = Options {
-        own_keys: false,
+        // Shift with Space turns back, which only an app that gets every key is told.
+        own_keys: true,
         size: Some(window.map_or((1180.0, 780.0), |w| w.size)),
         position: window.and_then(|w| w.position),
         fullscreen: window.is_some_and(|w| w.fullscreen),

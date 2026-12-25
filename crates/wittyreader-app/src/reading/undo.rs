@@ -19,6 +19,8 @@ pub struct Change {
     pub came: Vec<Mark>,
     /// The marks that went.
     pub went: Vec<Mark>,
+    /// The marks that got another colour or other words: as they were, and as they are.
+    pub turned: Vec<(Mark, Mark)>,
 }
 
 /// What can be taken back and done again.
@@ -42,6 +44,11 @@ impl History {
         let change = Change {
             came: now.iter().filter(|m| !self.seen.iter().any(|s| s.id == m.id)).cloned().collect(),
             went: self.seen.iter().filter(|s| !now.iter().any(|m| m.id == s.id)).cloned().collect(),
+            turned: now
+                .iter()
+                .filter_map(|m| Some((self.seen.iter().find(|s| s.id == m.id)?.clone(), m.clone())))
+                .filter(|(was, is)| was.color != is.color || was.note != is.note)
+                .collect(),
         };
         self.seen = now;
         if std::mem::take(&mut self.replaying) || change == Change::default() {
@@ -66,7 +73,12 @@ impl History {
     pub fn step(&mut self, back: bool) -> Option<Change> {
         let change = if back { self.done.pop() } else { self.undone.pop() }?;
         self.replaying = true;
-        let out = if back { Change { came: change.went.clone(), went: change.came.clone() } } else { change.clone() };
+        let out = if back {
+            let turned = change.turned.iter().cloned().map(|(was, is)| (is, was)).collect();
+            Change { came: change.went.clone(), went: change.came.clone(), turned }
+        } else {
+            change.clone()
+        };
         if back {
             self.undone.push(change)
         } else {
@@ -91,6 +103,11 @@ impl Reading {
                 }
                 for m in &change.came {
                     book.add_mark(m).await?;
+                }
+                for (was, is) in &change.turned {
+                    if let Some(m) = book.marks().into_iter().find(|m| same(m, was)) {
+                        book.change_mark(m.id, &is.color, &is.note).await?;
+                    }
                 }
                 Ok(String::new())
             };
@@ -120,5 +137,21 @@ mod tests {
         h.changed(vec![mark(1), mark(3)]);
         h.changed(vec![mark(1)]);
         assert!(!h.can_redo() && h.can_undo());
+    }
+
+    #[test]
+    fn other_words_and_another_colour_are_taken_back_too() {
+        let was = Mark { note: "before".into(), color: "yellow".into(), ..mark(1) };
+        let is = Mark { note: "after".into(), color: "blue".into(), ..mark(1) };
+        let mut h = History::new(vec![was.clone()]);
+        h.changed(vec![is.clone()]);
+        let back = h.step(true).expect("it can be taken back");
+        assert_eq!((back.came.len(), back.went.len()), (0, 0), "the mark itself stays");
+        assert_eq!(back.turned, [(is.clone(), was.clone())]);
+        h.changed(vec![was.clone()]);
+        assert_eq!(h.step(false).expect("and done again").turned, [(was.clone(), is.clone())]);
+        h.changed(vec![is.clone()]);
+        h.changed(vec![is]);
+        assert_eq!((h.done.len(), h.undone.len()), (1, 0), "the same marks again are no change");
     }
 }

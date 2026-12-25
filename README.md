@@ -20,22 +20,23 @@ It's a standalone app for Windows, macOS and Linux, not a server module. It's pa
 - **Contents, search, bookmarks, footnotes over the page, and a zoom** or text size.
 - **One page, two, or scrolling**; page colors, brightness and warmth; how PDFs and comics fit and which side they are read from.
 - **Time left**, from your own reading pace.
-- **Highlights and notes** in books, with quotes you can copy with their source, and a **pen** with pressure in books and PDFs.
-
+- **Highlights and notes** in books and PDFs, with quotes you can copy with their source, and a **pen** with pressure in books, PDFs and comics. **Undo and redo** for all of them.
 - **Read aloud** in your system's own voices, a sentence at a time, at your speed.
 - **Look up a word** on your device. An English dictionary comes with the app.
 
 **Your own server**
 
-- Connect a WittyMediaServer with a code, read its books here, and keep copies for when you are away from it. Your place is the same on both.
+- Connect a WittyMediaServer with a code, read its books here, and keep copies for when you are away from it. Your place is the same on both. Up to eight servers, with a menu to choose.
 
 **Notes**
 
-- Every note of every book on one page, with filters and a search. Export them as Markdown, or as a backup to bring in on another device.
+- Every note of every book on one page, with filters and a search. Save what you see as Markdown, or as a file to bring in on another device, all of them or one book's.
+- **A renamed or copied file is the same book**, with the same place and notes.
 
 **Your look**
 
-- The Looks and themes of the server, **Match this device**, and themes of your own from a ZIP.
+- The Looks and themes of the server, **Match this device**, themes from a ZIP, and **a theme maker**: choose three colors, and save it as such a ZIP.
+- **Space used** says what books, copies and notes take, and deletes the copies.
 
 **Private**
 
@@ -47,7 +48,7 @@ What the older app could do, and what this one can so far, is in [the parity lis
 
 | Key | What it does |
 |---|---|
-| Space | The next page |
+| Space, Shift+Space | The next page, the one before |
 | ← → | The other page, on the side the arrow points to |
 | Page Up, Page Down, Home, End | Back, on, to the start, to the end |
 | Ctrl+O | Add files |
@@ -62,9 +63,10 @@ What the older app could do, and what this one can so far, is in [the parity lis
 | Ctrl+P | Pause the voice, or go on |
 | Ctrl++, Ctrl+−, Ctrl+0 | Larger, smaller, as usual |
 | Ctrl+, | Settings |
+| Ctrl+[ | Back to the page before |
 | Esc | Back: closes what is open, then the book |
 
-The foot of an open book names the keys, remote buttons or controller buttons of what you are using. A controller's shoulder buttons turn pages.
+The foot of an open book names the keys, remote buttons, controller buttons or touches of what you are using. With a mouse it names none. A controller's shoulder buttons turn pages.
 
 With a remote, or with **Use on a TV** turned on under **How it looks**, left and right turn the page, and OK or up brings the menu
 back. Down goes from the menu to the foot, and from there to the page.

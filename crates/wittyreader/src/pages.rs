@@ -9,6 +9,7 @@ use crate::{
     library::{Shelf, Shown},
     notes::{self, Note},
     server::Step,
+    themes::Named,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::OnceLock};
@@ -35,10 +36,17 @@ pub const SETTINGS: &str = "/page/wittyreader-settings";
 pub const NOTES: &str = "/page/wittyreader-notes";
 /// The person's server.
 pub const SERVER: &str = "/page/wittyreader-server";
+/// What takes up space.
+pub const STORAGE: &str = "/page/wittyreader-storage";
+/// The theme the person makes: the one the app wears.
+pub const THEME: &str = "/page/wittyreader-theme";
 /// Reading aloud.
 pub const VOICE: &str = "/page/wittyreader-voice";
 
-const SOURCES: [&str; 19] = [
+const SOURCES: [&str; 22] = [
+    "storage",
+    "theme",
+    "server-which",
     "now",
     "begin",
     "wear",
@@ -59,7 +67,12 @@ const SOURCES: [&str; 19] = [
     "server-books",
     "about-remote",
 ];
-const COMMANDS: [&str; 28] = [
+const COMMANDS: [&str; 32] = [
+    "dropCopies",
+    "makeTheme",
+    "exportTheme",
+    "removeTheme",
+    "exportNotesFile",
     "exportBookFile",
     "colours",
     "addFiles",
@@ -87,7 +100,6 @@ const COMMANDS: [&str; 28] = [
     "serverStop",
     "serverDrop",
     "serverAdd",
-    "serverUse",
 ];
 
 /// Who a page is drawn for: the window, and what the person asked of their system.
@@ -352,6 +364,20 @@ fn far_card(shelf: &Shelf, b: &Remote) -> Item {
     item
 }
 
+/// What a server is called: its name, or else its address.
+fn called_server(k: &Known) -> &str {
+    if k.name.is_empty() { plain(&k.address) } else { &k.name }
+}
+
+/// The address that opens a server with a code filled in, as the server's own page has it. None: another device
+/// can't reach the server there.
+fn code_link(k: &Known, code: &str) -> Option<String> {
+    let host = plain(&k.address);
+    let here = ["localhost", "127.", "[::1]"].iter().any(|h| host.starts_with(h));
+    let link = format!("{}/pair#{code}", k.address.trim_end_matches('/'));
+    (!here && link.starts_with("http")).then_some(link)
+}
+
 /// The page of the server, as it stands.
 fn server_page(shelf: &Shelf, shelf_asked: bool) -> Vec<Section> {
     let far = &shelf.far;
@@ -360,7 +386,11 @@ fn server_page(shelf: &Shelf, shelf_asked: bool) -> Vec<Section> {
         s.push(section("problem", "Notice", json!({"tone": "danger", "title": "That didn't work", "text": far.problem})));
     }
     let busy = |words: &str| section("busy", "Notice", json!({"tone": "info", "title": words}));
-    let known = |k: &Known| if k.name.is_empty() { plain(&k.address).to_owned() } else { k.name.clone() };
+    let known = |k: &Known| called_server(k).to_owned();
+    // With more than one server, the first thing on the page is which.
+    if matches!(far.step, Step::In(_) | Step::Lost(_)) && !shelf.kept.others.is_empty() {
+        s.push(filled("which", "List", json!({}), "server-which"));
+    }
     match &far.step {
         Step::Out => {
             s.push(text(
@@ -400,11 +430,19 @@ fn server_page(shelf: &Shelf, shelf_asked: bool) -> Vec<Section> {
                 known(k)
             );
             s.push(text("lead", &words));
-            s.push(section("code", "Code", json!({"text": p.code, "label": "Code"})));
+            let mut typed = vec![section("code", "Code", json!({"text": p.code, "label": "Code"}))];
             if let Some(pin) = &p.pin {
-                s.push(section("pin", "Code", json!({"text": pin, "label": "PIN, if you are asked for one"})));
+                typed.push(section("pin", "Code", json!({"text": pin, "label": "PIN, if you are asked for one"})));
             }
-            s.push(row("tools", vec![button("cancel", "Cancel", "close", "serverCancel", false)]));
+            typed.push(row("tools", vec![button("cancel", "Cancel", "close", "serverCancel", false)]));
+            let typed = stack("typed", typed);
+            match code_link(k, &p.code) {
+                Some(link) => {
+                    let label = "Or scan this with a phone that is signed in to the server";
+                    s.push(halves(typed, section("scan", "QR", json!({"value": link, "label": label}))));
+                }
+                None => s.push(typed),
+            }
         }
         Step::Lost(k) => {
             let words = "You can go on reading the copies on this device until they run out. Connect again to renew them, get more books and keep your place on every device.";
@@ -443,6 +481,11 @@ fn server_page(shelf: &Shelf, shelf_asked: bool) -> Vec<Section> {
         }
     }
     s
+}
+
+/// The person's own theme, when the app wears one.
+fn worn_theme(shelf: &Shelf) -> Option<&Named> {
+    shelf.themes.iter().find(|t| t.own && t.id == shelf.kept.theme)
 }
 
 /// `tv`: it is for a TV, where nothing is dragged, and what is begun is seen without going anywhere.
@@ -492,7 +535,6 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>, tv: bool)
                 let asked = ["search", "format", "state"].iter().any(|k| !given(k).is_empty());
                 tools.push(heading("all", if asked { "What was found" } else { "All books" }));
             }
-            // The search is last: nothing then stands between it and its own button that clears it.
             let mut row = Vec::new();
             if group.is_none() {
                 row.push(button("files", "Open a book", "book", "addFiles", false));
@@ -550,9 +592,15 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>, tv: bool)
                 s.push(stack("find", vec![section("search", "SearchBox", search), section("filter", "FilterBar", filter)]));
             }
             s.push(filled("notes", "List", none, "notes"));
+            let mut out = Vec::new();
             if !nothing {
-                s.push(row("out", vec![button("export", "Save these notes as text", "download", "exportNotes", false)]));
+                let some = ["search", "what", "colour", "written", "of"].iter().any(|k| !given(k).is_empty());
+                let (text, file) = if some { ("Save these as text", "Save these as backup") } else { ("Save as text", "Save as backup") };
+                out.push(button("export", text, "download", "exportNotes", false));
+                out.push(button("file", file, "devices", "exportNotesFile", false));
             }
+            out.push(button("import", "Bring in notes", "plus", "importNotes", false));
+            s.push(row("out", out));
             ("Notes".into(), "list", s)
         }
         "book" => {
@@ -573,7 +621,7 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>, tv: bool)
                     "out",
                     vec![
                         button("text", "Save as text", "download", "exportBook", false),
-                        button("json", "Copy for another device", "devices", "exportBookFile", false),
+                        button("json", "Save as backup", "devices", "exportBookFile", false),
                     ],
                 ));
             }
@@ -605,18 +653,38 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>, tv: bool)
             vec![halves(part("reading", "Reading", "settings", "reading"), mine)]
         }),
         "look" => {
+            let worn = worn_theme(shelf);
+            let mut ways = Vec::new();
+            if worn.is_some_and(|t| t.made.is_some()) {
+                ways.push(section("change", "Button", json!({"label": "Change this theme", "icon": "settings", "to": THEME})));
+            }
+            ways.push(button("make", "Make a theme", "sparkles", "makeTheme", false));
+            ways.push(button("bring", "Add a theme from a file", "plus", "importTheme", false));
+            if worn.is_some() {
+                ways.push(button("send", "Save this theme as a file", "download", "exportTheme", false));
+            }
             let s = vec![halves(
-                stack(
-                    "app",
-                    vec![
-                        filled("wear", "List", json!({"title": "The app"}), "wear"),
-                        button("bring", "Add a theme from a file", "plus", "importTheme", false),
-                        section("why", "Text", json!({"text": "A theme comes as a ZIP file.", "format": "plain", "role": "caption"})),
-                    ],
-                ),
+                stack("app", vec![filled("wear", "List", json!({"title": "The app"}), "wear"), row("ways", ways)]),
                 filled("rows", "List", json!({"title": "Words in books"}), "look"),
             )];
             ("How it looks".into(), "settings", s)
+        }
+        "theme" => {
+            let t = worn_theme(shelf).filter(|t| t.made.is_some())?;
+            let question = format!("Delete the theme {}? Save it as a file first if you want it again.", t.name);
+            let mut remove = button("remove", "Delete this theme", "close", "removeTheme", false);
+            remove.props.insert("confirm".into(), question.into());
+            let s = vec![
+                text("lead", "The app wears this theme while you make it, so you see every change at once."),
+                filled("rows", "List", json!({}), "theme"),
+                row("tools", vec![button("send", "Save as a file", "download", "exportTheme", true), remove]),
+            ];
+            ("Your theme".into(), "sparkles", s)
+        }
+        "storage" => {
+            let words = format!("WittyReader itself takes {} on this device.", size(shelf.storage.own()));
+            let s = vec![text("lead", &words), filled("rows", "List", json!({}), "storage")];
+            ("Space used".into(), "disc", s)
         }
         "colours" => {
             let s = vec![
@@ -785,10 +853,9 @@ impl Data<'_> {
             ..ItemAction::default()
         };
         let facts: Vec<String> = [b.author.clone(), percent(b)].into_iter().filter(|w| !w.is_empty()).collect();
-        // How far it is read is in its words: a bar has no color of its own in this piece of the SDK.
         let actions =
             vec![button("go", "Continue", "book", go.clone()), button("about", "About this book", "info", Action::navigate(book(&b.key)))];
-        let mut item = Item { subtitle: facts.join(" · "), actions, badges: Vec::new(), year: 0, progress: 0.0, ..card(b, go) };
+        let mut item = Item { subtitle: facts.join(" · "), actions, badges: Vec::new(), year: 0, ..card(b, go) };
         item.images.insert("screen".into(), left_open(b.reached));
         vec![item]
     }
@@ -837,13 +904,16 @@ impl Data<'_> {
 
     fn notes(&self) -> Vec<Item> {
         let key = self.given("key");
-        let one = |n: &Note| {
+        let one = |(n, lines): (&Note, usize)| {
             let m = &n.mark;
             let quote = if m.quote.trim().is_empty() { notes::called(m).to_owned() } else { notes::quoted(m).chars().take(300).collect() };
             let meaning = self.shelf.kept.meanings.get(n.colour()).filter(|w| !w.is_empty() && m.kind == "highlight");
-            let kind = meaning.map_or_else(|| notes::called(m).to_owned(), |w| format!("{} ({w})", notes::called(m)));
-            // Its chapter by name where there is one, and else which part or page it is.
-            let place = if n.heading.is_empty() || n.pages { n.place() } else { n.heading.clone() };
+            let kind = match meaning {
+                _ if m.kind == "ink" => notes::drawing(lines),
+                Some(w) => format!("{} ({w})", notes::called(m)),
+                None => notes::called(m).to_owned(),
+            };
+            let place = n.named_place();
             let title = if key.is_empty() { n.title.clone() } else { String::new() };
             let day = notes::made(m).map(notes::day).unwrap_or_default();
             let from = [title, kind, place, day].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -853,7 +923,7 @@ impl Data<'_> {
             open.item.clone_from(&n.key);
             line(&id, mark_icon(&m.kind), &quote, &under, Some(open))
         };
-        notes::filtered(&self.shelf.notes, self.params).into_iter().map(one).collect()
+        notes::gathered(notes::filtered(&self.shelf.notes, self.params)).into_iter().map(one).collect()
     }
 
     /// The other ways to begin, beside opening a book.
@@ -999,18 +1069,73 @@ impl Data<'_> {
                     ));
                 }
                 out.push(line("leave", "signout", "Sign out", "", Some(asked(command("serverLeave"), question))));
-                for other in &self.shelf.kept.others {
-                    let title = format!("Switch to {}", if other.name.is_empty() { plain(&other.address) } else { &other.name });
-                    let under = format!("{} at {}", other.person, plain(&other.address));
-                    let to = command("serverUse").with("id", other.id.as_str());
-                    out.push(line(&format!("other-{}", other.id), "devices", &title, &under, Some(to)));
-                }
                 if self.shelf.kept.others.len() + 1 < crate::server::MOST_SERVERS {
                     out.push(line("add", "plus", "Add another server", "", Some(command("serverAdd"))));
                 }
                 out
             }
         }
+    }
+
+    /// Which of the person's servers is used.
+    fn which(&self) -> Vec<Item> {
+        let (Some(now), others) = (&self.shelf.kept.server, &self.shelf.kept.others) else { return Vec::new() };
+        let mut all: Vec<&Known> = std::iter::once(now).chain(others).collect();
+        all.sort_by_key(|k| (called_server(k).to_lowercase(), k.id.clone()));
+        let one = |k: &&Known| EnumOption { hint: format!("{} at {}", k.person, plain(&k.address)), ..option(&k.id, called_server(k)) };
+        let under = format!("One of your {} servers", all.len());
+        vec![set("server", "Server", &under, select(&now.id, all.iter().map(one).collect()))]
+    }
+
+    /// What takes up space, and what can be done about it.
+    fn storage(&self) -> Vec<Item> {
+        let s = &self.shelf.storage;
+        let go = |to: &str| Some(Action::navigate(to));
+        let sized = |id: &str, icon: &str, title: &str, words: &str, bytes: u64, action: Option<Action>| Item {
+            trailing: size(bytes),
+            ..line(id, icon, title, words, action)
+        };
+        let copies = self.shelf.kept.copies.len();
+        let count = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+        let mine = self.shelf.books.iter().filter(|b| !b.missing && !self.shelf.kept.copies.iter().any(|c| c.file == b.file)).count();
+        let question = "Delete every copy from your servers? The books stay on the servers, and your notes and places stay here.";
+        // Without any, the way to the server they would come from.
+        let drop = if copies > 0 { Some(asked(command("dropCopies"), question.into())) } else { go(SERVER) };
+        let held = if copies == 0 {
+            "Books you keep for later".to_owned()
+        } else {
+            format!("{}. Press to delete all", count(copies, "book", "books"))
+        };
+        let whose = format!("{}, never deleted by the app", count(mine, "file", "files"));
+        vec![
+            sized("books", "book", "Your books", &whose, s.books, go("/page/wittyreader-folders")),
+            sized("copies", "download", "Copies from your servers", &held, s.copies, drop),
+            sized("notes", "list", "Notes, places and settings", "Back them up from Notes or Settings", s.notes, go(NOTES)),
+            sized("covers", "grid", "Covers and pages kept ready", "Old ones go by themselves", s.covers, None),
+            sized("other", "settings", "Themes, dictionaries and logs", "", s.other, go("/page/wittyreader-look")),
+        ]
+    }
+
+    /// The theme the person makes, one thing at a time.
+    fn theme(&self) -> Vec<Item> {
+        let Some((t, r)) = worn_theme(self.shelf).and_then(|t| Some((t, t.made.as_ref()?))) else { return Vec::new() };
+        let colour = |value: &str| Control { kind: "colour".into(), value: Some(value.into()), ..Control::default() };
+        let name = Control { kind: "field".into(), value: Some(t.name.as_str().into()), max_length: 40, ..Control::default() };
+        let corners = Control {
+            kind: "slider".into(),
+            value: Some(json!(r.corners)),
+            min: Some(0.0),
+            max: Some(24.0),
+            step: 2.0,
+            ..Control::default()
+        };
+        vec![
+            set("theme-name", "Name", "", name),
+            set("theme-page", "Page", "Panels and fields take shades of it", colour(&r.page)),
+            set("theme-words", "Words", "Quieter words are worked out from it", colour(&r.words)),
+            set("theme-accent", "Accent", "Buttons, and what is chosen", colour(&r.accent)),
+            set("theme-corners", "Round corners", "", corners),
+        ]
     }
 
     fn voice(&self) -> Vec<Item> {
@@ -1071,16 +1196,12 @@ impl Data<'_> {
                 line("server", "devices", "Your server", "Read the books on your own WittyMediaServer", go(SERVER)),
                 line("text", "copy", "Save notes as text", "To read or print them anywhere", Some(command("exportNotes"))),
                 line("backup", "download", "Back up your notes", "Save them all in one file", Some(command("backup"))),
-                line("import", "plus", "Restore notes", "From a backup, or another device", Some(command("importNotes"))),
+                line("import", "plus", "Bring in notes", "From a backup, or from another device", Some(command("importNotes"))),
             ],
             _ => {
-                let (copies, other) = self.shelf.storage;
-                let mut taken = format!("{} for notes, settings and covers", size(other));
-                if copies > 0 {
-                    taken += &format!(", {} for copies from your server", size(copies));
-                }
+                let taken = format!("{} for copies, notes and covers", size(self.shelf.storage.own()));
                 vec![
-                    line("storage", "disc", "Space used", &taken, None),
+                    line("storage", "disc", "Space used", &taken, go(STORAGE)),
                     line(
                         "about",
                         "info",
@@ -1230,6 +1351,9 @@ impl Resolver for Data<'_> {
             "credits" => self.credits(),
             "voice" => self.voice(),
             "server" => self.server(),
+            "server-which" => self.which(),
+            "storage" => self.storage(),
+            "theme" => self.theme(),
             "server-books" => self.shelf.far.books.iter().map(|b| far_card(self.shelf, b)).collect(),
             "about-remote" => self.about_remote(),
             _ => Vec::new(),
@@ -1312,8 +1436,7 @@ impl Resolver for Data<'_> {
     }
 
     fn facets(&self, _: &str, fields: &[String]) -> Result<Vec<Facet>, SourceError> {
-        let facet =
-            |id: &str, label: &str, options: Vec<EnumOption>| Facet { id: id.into(), label: label.into(), options, ..Facet::default() };
+        let facet = |id: &str, label: &str, options: Vec<EnumOption>| Facet { id: id.into(), label: label.into(), options };
         let one = |id: &String| {
             Some(match id.as_str() {
                 "format" => facet(id, "Type", vec![option("book", "Books"), option("pdf", "PDFs"), option("comic", "Comics")]),
@@ -1444,7 +1567,7 @@ pub fn menu(shelf: &Shelf, seen: &Seen) -> Menu {
         })
         .map(|p| NavItem { id: p.id.clone(), kind: "page".into(), page: p.id.clone(), ..NavItem::default() })
         .collect();
-    let mut menu = render_navigation(&Navigation { items, ..Navigation::default() }, &|id| places().iter().find(|p| p.id == id), &[], &ctx);
+    let mut menu = render_navigation(&Navigation { items }, &|id| places().iter().find(|p| p.id == id), &[], &ctx);
     menu.shell = ctx.experience.map(|look| shell_for(look, &seen.form));
     menu
 }
@@ -1477,7 +1600,9 @@ mod tests {
     fn every_page_draws_with_books_and_without() {
         let seen = Seen { size: (1200.0, 800.0), form: "desktop".into(), locale: "en".into(), reduce_motion: false };
         for shelf in [shelf(), Shelf::default()] {
-            for id in ["library", "shelf", "notes", "folders", "settings", "look", "voice", "server", "problem", "about", "credits"] {
+            for id in
+                ["library", "shelf", "notes", "folders", "settings", "look", "voice", "server", "problem", "about", "credits", "storage"]
+            {
                 assert!(page(&shelf, &format!("/page/wittyreader-{id}"), &seen).is_some(), "{id}");
             }
             assert!(page(&shelf, &book("z"), &seen).is_none(), "a book that isn't there has no page");

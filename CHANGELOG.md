@@ -19,13 +19,20 @@ What changed in WittyReader, newest first. What changed before it had a reposito
 - **Zoom** in PDFs and comics, and a **text size** for books.
 - **Reading choices:** one page, two or scrolling; page colors, brightness and warmth; fit and reading side for PDFs and comics;
   footnotes over the page; time left.
-- **A renamed or moved book keeps your place and notes.** It is known by what is in the file.
-- **Notes** say their chapter or page, are exported as filtered or per book (Markdown or a backup file), colors can be given a
-  meaning, and marks can be undone and redone.
+- **A renamed, moved or copied book is the same book**, with your place and notes. It is known by what is in the file. What you
+  delete in one copy doesn't come back from another.
+- **Notes** say their chapter and page, are saved as filtered or per book (as Markdown or as a backup for this or another device), colors can
+  be given a meaning, which the Markdown explains, and marks, changed words and drawings can be undone and redone.
+- **Drawing on comics** too, and how strong a line is, from solid to very light. Every tool keeps its own color, width and strength.
+- **The foot of a book names what is in your hand:** keys, a controller's own buttons, a remote or touches. Shift+Space turns back.
+- **Make a theme** from a page, a color for words and an accent. The rest is worked out so that it can be read. It is saved as the
+  same ZIP the app brings in.
+- **Space used** in Settings: books, copies, notes and covers, with one button that deletes every copy.
 - **A book's own look:** its pictures and drawings show in the text, and where it brings fonts you can read it in them.
-- **PDFs:** the app can highlight words and read pages aloud. It waits for a PDF module that gives the words in the form the SDK reads.
-- **Several servers**, up to eight, and plain words when one can't be reached.
-- **A backup of every note in one file**, which brings them back on another device to the same books, never twice.
+- **PDFs:** words can be chosen, copied, highlighted and read aloud, as in books.
+- **Several servers**, up to eight, with a menu to choose one, a code a phone can scan, and plain words when one can't be reached.
+- **A backup of every note in one file**, which brings them back on another device to the same books, whatever
+  their files are called, never twice and never over words of yours.
 - **Letters, margins and space between lines** are set once, for books of every kind. A book without a cover gets a drawn one.
 - **Reading aloud** in the voices of your own device, a sentence at a time, with the sentence marked. The app sends nothing anywhere for it.
 - **Your own server:** connect a WittyMediaServer with a code, read its books, and keep copies for when you are away. Your place is
@@ -33,7 +40,7 @@ What changed in WittyReader, newest first. What changed before it had a reposito
 - **Look up a word** on your device, by its base form too. An English dictionary comes with the app: the
   [Open English Wordnet](https://en-word.net) 2026, under CC BY 4.0.
 - **Every part's license** can be read in About WittyReader.
-- **Gone:** the web app, as a server's own pages read books in a browser. **Not there yet:** highlights and reading aloud in PDFs.
+- **Gone:** the web app, as a server's own pages read books in a browser.
 - The library of the older app isn't taken over: add your files again. Its notes can't be brought in.
 
 ## 0.2.0 (not released yet)

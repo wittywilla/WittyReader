@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Turn the page | The edges of the page, the arrow keys, Space, Page Up and Page Down, the wheel, or a controller's shoulder buttons |
+| Turn the page | The edges of the page, the arrow keys, Space and Shift+Space, Page Up and Page Down, the wheel, or a controller's shoulder buttons |
 | The first and last page | Home and End |
 | Show or hide the bars | The middle of the page |
 | Go anywhere | **Contents**, or the bar at the foot |
@@ -28,11 +28,13 @@ The pages, the fit and the side are kept for each book. A press on a footnote's 
 
 The foot of the page says where you are and, once the app has seen how fast you read, how long is left.
 
-**In books and PDFs**, **Draw** gives you a pen, a pencil, a highlighter and an eraser, in six colors and three widths. A pen that feels pressure draws thicker when you press harder. **Done** puts the pen down.
+The line below that names the keys, controller buttons or touches of what you have in hand. With a mouse there is none.
+
+**Draw** gives you a pen, a pencil, a highlighter and an eraser, in six colors, three widths and four strengths, from solid to very light. Each tool keeps its own. A pen that feels pressure draws thicker when you press harder. **Done** puts the pen down.
 
 **Notes** lists everything in this book: press one to go to it. **Undo** and **Redo** (Ctrl+Z and Ctrl+Y) take back and repeat bookmarks, highlights, notes and drawings, as long as the book is open.
 
-**A renamed or moved file** is known by what is in it: your place and your notes come with it when you open it again.
+**A renamed or moved file** is known by what is in it: your place and your notes come with it when you open it again. A copy is the same book too: what you write or delete in one is so in the other.
 
 ## Reading aloud
 
@@ -46,6 +48,8 @@ Mark a word and press **Look up**, or Ctrl+E to type one. The app looks on your 
 
 **Settings → How it looks** has the size of the words, the letters, the margins and the space between lines. They are for every book, whichever reader shows it. Where a book brings fonts of its own, **Display** also has **Book's own**. Pictures and drawings in a book are shown in its text, on white.
 
-**In PDFs** choosing, highlighting and reading words aloud don’t work yet: the app is ready for it, and the PDF module doesn’t give the words in the form the app reads.
+**In PDFs** words can be chosen, highlighted and read aloud as in books. A scanned PDF is only pictures of words: there you can draw.
 
-Not there yet: drawing on comics.
+## A theme of your own
+
+**Settings → How it looks → Make a theme** starts with the colors the app wears. Choose a page, a color for words and an accent color, and how round corners are; the app works out the rest so that it can be read, and wears it at once. **Save this theme as a file** gives you a ZIP that **Add a theme from a file** takes in on another device.

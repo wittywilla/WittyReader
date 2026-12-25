@@ -41,6 +41,16 @@ pub struct File {
     pub size: u64,
 }
 
+/// A book that was taken out of the library, by what is in its file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Away {
+    /// Its print.
+    pub print: String,
+    /// How large it is: only a file of this size is looked into.
+    pub size: u64,
+}
+
 /// What a book has of its own, by its print.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -118,6 +128,8 @@ pub struct Kept {
     pub files: Vec<File>,
     /// Books of the folders the person took out of the library.
     pub hidden: Vec<PathBuf>,
+    /// The same books by their prints: a copy of one is taken out with it.
+    pub away: Vec<Away>,
     /// The Look, by its ID.
     pub look: String,
     /// The theme, by its ID. Empty: the Look's own.
@@ -170,6 +182,7 @@ impl Default for Kept {
             version: 1,
             files: Vec::new(),
             hidden: Vec::new(),
+            away: Vec::new(),
             look: "lumen".into(),
             theme: String::new(),
             matches: true,
@@ -228,6 +241,12 @@ impl Kept {
     pub fn write(&self, data: &Path) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         witty_app::paths::write(&Self::file(data), &bytes).map_err(|e| format!("The app can't keep its things: {e}"))
+    }
+
+    /// A book that was taken out is wanted again.
+    pub fn back(&mut self, path: &Path, print: Option<&str>) {
+        self.hidden.retain(|p| p != path);
+        self.away.retain(|a| Some(a.print.as_str()) != print);
     }
 
     /// The file at a path, added when it isn't there.
