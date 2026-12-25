@@ -37,7 +37,7 @@ jobs:
       - name: What makes Linux packages
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends libudev-dev
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libudev-dev musl-tools
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: The app and its readers

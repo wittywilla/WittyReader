@@ -42,7 +42,7 @@ jobs:
           node-version: 26
       - name: What reads game controllers
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libudev-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libudev-dev musl-tools
       - name: Formatting
         if: runner.os == 'Linux'
         run: cargo fmt --check
