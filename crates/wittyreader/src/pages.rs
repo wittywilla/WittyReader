@@ -595,11 +595,7 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>, tv: bool)
             let mut out = Vec::new();
             if !nothing {
                 let some = ["search", "what", "colour", "written", "of"].iter().any(|k| !given(k).is_empty());
-                let (text, file) = if some {
-                    ("Save these as text", "Save these for another device")
-                } else {
-                    ("Save as text", "Save for another device")
-                };
+                let (text, file) = if some { ("Save these as text", "Save these as backup") } else { ("Save as text", "Save as backup") };
                 out.push(button("export", text, "download", "exportNotes", false));
                 out.push(button("file", file, "devices", "exportNotesFile", false));
             }
@@ -625,7 +621,7 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>, tv: bool)
                     "out",
                     vec![
                         button("text", "Save as text", "download", "exportBook", false),
-                        button("json", "Save for another device", "devices", "exportBookFile", false),
+                        button("json", "Save as backup", "devices", "exportBookFile", false),
                     ],
                 ));
             }

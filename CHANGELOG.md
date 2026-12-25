@@ -21,7 +21,7 @@ What changed in WittyReader, newest first. What changed before it had a reposito
   footnotes over the page; time left.
 - **A renamed, moved or copied book is the same book**, with your place and notes. It is known by what is in the file. What you
   delete in one copy doesn't come back from another.
-- **Notes** say their chapter and page, are saved as filtered or per book (as Markdown or as a file for another device), colors can
+- **Notes** say their chapter and page, are saved as filtered or per book (as Markdown or as a backup for this or another device), colors can
   be given a meaning, which the Markdown explains, and marks, changed words and drawings can be undone and redone.
 - **Drawing on comics** too, and how strong a line is, from solid to very light. Every tool keeps its own color, width and strength.
 - **The foot of a book names what is in your hand:** keys, a controller's own buttons, a remote or touches. Shift+Space turns back.

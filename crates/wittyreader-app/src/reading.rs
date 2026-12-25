@@ -1672,7 +1672,7 @@ impl Reading {
                     let where_ = if drawing { place } else { format!("{kind}, {place}") };
                     let under = if m.note.trim().is_empty() { where_ } else { format!("{} ({where_})", m.note.trim()) };
                     let colour = (m.kind != "bookmark").then(|| ink::colour(if m.color.is_empty() { "yellow" } else { &m.color }));
-                    at += d.row(&format!("mark/{}", m.id), row(at), &words, &under, colour);
+                    at += d.row(&format!("mark/{}", m.id), row(at), &words, &under, colour) + size * 0.3;
                     let mut x = row(at).x + size * 0.7;
                     for (part, label) in [("edit", "Edit"), ("delete", "Delete")] {
                         if part == "edit" && m.kind != "highlight" {
