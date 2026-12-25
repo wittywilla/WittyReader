@@ -56,7 +56,7 @@ impl Reading {
         let made = self.made_for.entry(page).or_insert_with(|| library::address(module, &make(page))).clone();
         match self.light.paper.colours() {
             // Only a paper's own pages take the colours: the art of a comic is left as it was made.
-            Some(_) if !self.sizes.is_empty() => format!("{made}#paper={}", self.paper_name()),
+            Some(_) if !self.comic => format!("{made}#paper={}", self.paper_name()),
             _ => made,
         }
     }
@@ -65,7 +65,7 @@ impl Reading {
         if let Some((w, h)) = self.sizes.get(page) {
             return w / h;
         }
-        // A comic says no sizes: what was read of the page does.
+        // A module that says no sizes in time: what was read of the page does.
         let known = self.made_for.get(&page).and_then(|url| a.art.size(url));
         known.map_or(arrange::USUAL, |(w, h)| f32::from(w) / f32::from(h).max(1.0))
     }

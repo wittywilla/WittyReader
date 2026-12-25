@@ -15,6 +15,9 @@ use witty_screens::scene as screens;
 /// The node the parts of an open book's screen say they are of.
 pub const READ: &str = "read";
 
+/// The least a finger presses without missing, in points.
+const FINGER: f32 = 44.0;
+
 /// What pressing a part does.
 pub fn press(part: impl Into<String>) -> Action {
     Action::Control { node: READ.into(), part: part.into() }
@@ -188,7 +191,12 @@ impl<'a> Draw<'a> {
     /// How wide a button with these words is.
     pub fn wide(&mut self, label: &str) -> f32 {
         let style = TextStyle::new(self.size, self.theme.text);
-        (self.measure(label, &style, 10_000.0).0 + self.size * 1.6).ceil()
+        (self.measure(label, &style, 10_000.0).0 + self.size * 1.6).ceil().max(FINGER)
+    }
+
+    /// How high something that is pressed is: this many times the size of the words, and never too low for a finger.
+    pub fn tall(&self, of: f32) -> f32 {
+        (self.size * of).max(FINGER)
     }
 
     /// What a part looks like under the pointer, and while it is pressed.
@@ -227,6 +235,10 @@ impl<'a> Draw<'a> {
             t.hover
         };
         self.states(part, rect, t.button, over);
+        // One that only has a sign is named with `called`.
+        if label.is_empty() {
+            return;
+        }
         let mut style = TextStyle::new(self.size, ink);
         style.align = if how.left { Align::Start } else { Align::Center };
         let inset = self.size * 0.6;
@@ -267,7 +279,7 @@ impl<'a> Draw<'a> {
             (self.theme.strong(size, self.theme.text).lines(3), TextStyle::new(size * 0.9, self.theme.text_secondary).lines(4));
         let first = self.measure(title, &one, wide).1;
         let second = if under.is_empty() { 0.0 } else { self.measure(under, &two, wide).1 + 2.0 };
-        let high = first + second + over * 2.0;
+        let high = self.tall(0.0).max(first + second + over * 2.0);
         let whole = Rect::new(rect.x, rect.y, rect.w, high);
         let focus = self.focus("list");
         let node = self.scene.push(&Self::key(part), whole, self.scroller, Paint::None);
@@ -284,7 +296,7 @@ impl<'a> Draw<'a> {
                 Paint::Box { fill: Fill::Solid(colour), radius: 2.0, border: None },
             );
         }
-        let y = rect.y + over;
+        let y = rect.y + if under.is_empty() { (high - first) / 2.0 } else { over };
         self.scene.push(
             &format!("{READ}/{part}/title"),
             Rect::new(start, y, wide, first),
@@ -307,7 +319,9 @@ impl<'a> Draw<'a> {
         (node.focus, node.action) = (Some(focus), Some(press(enter)));
         node.access = Some(Access::new(if many { Role::TextField } else { Role::SearchField }, label).value(value));
         let edge = self.size * 0.6;
-        let inner = Rect::new(rect.x + edge, rect.y + edge, rect.w - 2.0 * edge, rect.h - 2.0 * edge);
+        // One line of words stands in the middle of its field, many begin at its top.
+        let over = if many { edge } else { ((rect.h - self.size * 1.3) / 2.0).max(0.0) };
+        let inner = Rect::new(rect.x + edge, rect.y + over, rect.w - 2.0 * edge, rect.h - 2.0 * over);
         let lines = if many { (inner.h / (self.size * 1.45)).floor().max(1.0) as usize } else { 1 };
         let mut style = TextStyle::new(self.size, if value.is_empty() { self.theme.hint } else { self.theme.text });
         // What is typed now is at the end, so the start goes when there is too much.

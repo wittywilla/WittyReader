@@ -91,12 +91,12 @@ impl Reading {
             for (part, label, on) in all {
                 let wide = d.wide(label);
                 if x + wide > edge + width && x > edge {
-                    (x, *at) = (edge, *at + size * 3.3);
+                    (x, *at) = (edge, *at + d.tall(2.9) + size * 0.4);
                 }
-                d.button(&part, name, Rect::new(x, *at, wide, size * 2.9), label, Looks { on: Some(on), ..Looks::default() });
+                d.button(&part, name, Rect::new(x, *at, wide, d.tall(2.9)), label, Looks { on: Some(on), ..Looks::default() });
                 x += wide + size * 0.4;
             }
-            *at += size * 3.8;
+            *at += d.tall(2.9) + size * 0.9;
         };
         let pictures = self.pictures();
         // A narrow window of words has no room for two pages beside each other.
@@ -111,7 +111,7 @@ impl Reading {
             group(d, &mut at, "Read", sides);
         }
         let papers = PAPERS.iter().map(|(n, l, v)| (format!("paper/{n}"), *l, self.light.paper == *v)).collect();
-        group(d, &mut at, "Page colors", papers);
+        group(d, &mut at, if self.comic { "Color around the pages" } else { "Page colors" }, papers);
         if !pictures {
             let now = serde_json::to_value(self.letters.letters).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
             // The book's own are there to choose where it brings some. Another book is set as a printed one then.
@@ -126,12 +126,12 @@ impl Reading {
             let words = format!("{name}: {}%", (value * 100.0).round() as i32);
             at += d.words(&format!("choice/{part}"), Rect::new(edge, at, width, 0.0), &words, style, Role::Status) + size * 0.3;
             let less = d.wide("Less");
-            d.button(&format!("{part}/less"), part, Rect::new(edge, at, less, size * 2.9), "Less", Looks::default());
+            d.button(&format!("{part}/less"), part, Rect::new(edge, at, less, d.tall(2.9)), "Less", Looks::default());
             d.called(&format!("{part}/less"), &format!("Less {}", name.to_lowercase()));
             let more = d.wide("More");
-            d.button(&format!("{part}/more"), part, Rect::new(edge + less + size * 0.4, at, more, size * 2.9), "More", Looks::default());
+            d.button(&format!("{part}/more"), part, Rect::new(edge + less + size * 0.4, at, more, d.tall(2.9)), "More", Looks::default());
             d.called(&format!("{part}/more"), &format!("More {}", name.to_lowercase()));
-            at += size * 3.8;
+            at += d.tall(2.9) + size * 0.9;
         }
         d.ends(at + edge);
     }

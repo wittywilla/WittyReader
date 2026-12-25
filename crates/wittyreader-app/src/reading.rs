@@ -47,6 +47,10 @@ use wittyreader::{
 /// The colours of pens.
 const INKS: [(&str, &str); 6] =
     [("Black", "#1c1c1e"), ("White", "#f2f2f7"), ("Blue", "#0a84ff"), ("Red", "#ff375f"), ("Green", "#34c759"), ("Yellow", "#ffd60a")];
+/// How much thicker a line is than its tool's thinnest.
+const WIDTHS: [(&str, f32); 3] = [("Thin line", 1.0), ("Medium line", 1.7), ("Thick line", 2.8)];
+/// How much a line covers of what is under it.
+const COVERS: [(&str, f32); 4] = [("Solid", 1.0), ("A little see-through", 0.65), ("See-through", 0.35), ("Very see-through", 0.15)];
 /// How near the eraser has to come to a line.
 const NEAR: f32 = 6.0;
 /// How far a press may move and still be a tap.
@@ -62,14 +66,14 @@ const LONGEST: usize = 8000;
 
 /// What is in the person's hand.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Hand {
+enum Hold {
     Pen,
     Pencil,
     Marker,
     Eraser,
 }
 
-impl Hand {
+impl Hold {
     const ALL: [(Self, &'static str, &'static str); 4] = [
         (Self::Pen, "pen", "Pen"),
         (Self::Pencil, "pencil", "Pencil"),
@@ -77,15 +81,45 @@ impl Hand {
         (Self::Eraser, "eraser", "Eraser"),
     ];
 
-    /// The tool it draws with, its thinnest line and how much it covers.
-    fn draws(self) -> (Tool, f32, f32) {
+    /// The tool it draws with, and its thinnest line.
+    fn draws(self) -> (Tool, f32) {
         match self {
-            Self::Pen | Self::Eraser => (Tool::Pen, 2.4, 1.0),
-            Self::Pencil => (Tool::Pencil, 1.6, 0.8),
-            Self::Marker => (Tool::Marker, 14.0, 0.35),
+            Self::Pen | Self::Eraser => (Tool::Pen, 2.4),
+            Self::Pencil => (Tool::Pencil, 1.6),
+            Self::Marker => (Tool::Marker, 14.0),
+        }
+    }
+
+    /// Its place among what is remembered of each tool.
+    fn slot(self) -> usize {
+        match self {
+            Self::Pen | Self::Eraser => 0,
+            Self::Pencil => 1,
+            Self::Marker => 2,
         }
     }
 }
+
+/// What a line of a tool looks like. Each tool keeps its own.
+#[derive(Clone, Copy)]
+struct Nib {
+    ink: usize,
+    thick: usize,
+    cover: usize,
+}
+
+/// What stands on a button of a strip.
+enum Sign {
+    /// Its words.
+    Words,
+    /// A dot of colour before its words.
+    Dot(Rgba),
+    /// Nothing but a dot, of this size as a part of the words': its words are only said.
+    Only(Rgba, f32),
+}
+
+/// A button of a strip: its part, its words, how it looks, and what stands on it.
+type Tooth = (String, String, How, Sign);
 
 /// What is open beside the page.
 #[derive(Clone, PartialEq)]
@@ -185,9 +219,8 @@ pub struct Reading {
     /// Focus is in something around the page.
     away: bool,
     panel: Panel,
-    hand: Option<Hand>,
-    ink: usize,
-    thick: usize,
+    hand: Option<Hold>,
+    nibs: [Nib; 3],
     history: undo::History,
     more: Vec<Above>,
     /// The words of pages that are pictures. None: they were asked for.
@@ -236,6 +269,8 @@ pub struct Reading {
     reader: Library,
     /// The sizes of its pages that are pictures, where the module says them.
     sizes: Vec<(f32, f32)>,
+    /// It is a comic: its art is never drawn in other colours.
+    comic: bool,
     /// The paths of its chapters.
     spine: Vec<String>,
     /// The book's print, by which its choices are its own.
@@ -274,6 +309,8 @@ pub struct Reading {
     meanings: notes::Meanings,
     /// What the person is using now, which says the buttons that are named.
     held: witty_shell::Hand,
+    /// They press with a finger or a pen, not with a mouse.
+    touched: bool,
 }
 
 /// What a press on an open book asks of the window.
@@ -323,6 +360,7 @@ impl Reading {
         let (reader, module, item) = (library.clone(), opened.module, opened.item.clone());
         let addresses: Box<dyn Fn(usize) -> String + Send> = Box::new(move |page| reader.reader().page_address(module, &item, page));
         Self {
+            comic: library::is_comic(&file),
             file,
             author,
             module: opened.module,
@@ -340,8 +378,7 @@ impl Reading {
             away: false,
             panel: Panel::None,
             hand: None,
-            ink: 0,
-            thick: 0,
+            nibs: [Nib { ink: 0, thick: 0, cover: 0 }, Nib { ink: 0, thick: 0, cover: 1 }, Nib { ink: INKS.len() - 1, thick: 0, cover: 2 }],
             history,
             more: Vec::new(),
             words: HashMap::new(),
@@ -396,6 +433,7 @@ impl Reading {
             counted: Vec::new(),
             meanings: kept.meanings.clone(),
             held: witty_shell::Hand::Pointer,
+            touched: false,
         }
     }
 
@@ -404,20 +442,50 @@ impl Reading {
         std::mem::replace(&mut self.held, held) != held
     }
 
-    /// The buttons that do things with what is in hand. None for a finger or a mouse, which press what they see.
-    fn legend(&self) -> Option<&'static str> {
-        use witty_shell::Hand;
-        match self.held {
-            _ if self.tv && self.bars => Some("Left and right go along the menu · Back returns to the page"),
-            _ if self.afar && self.flows() == Layout::Scroll && !self.pictures() => {
-                Some("Up and down move the page · OK opens the menu · Back closes the book")
+    /// A finger or a pen is used, or a mouse.
+    pub fn touched_with(&mut self, touched: bool) {
+        self.touched = touched;
+    }
+
+    /// What does something with what is in hand: keys, buttons of a remote or a controller, or the places of the page
+    /// a finger presses. None for a mouse, which presses what it sees.
+    fn legend(&self) -> Option<String> {
+        use witty_shell::{Hand, Pad};
+        let scrolls = self.scrolls() || self.pictures() && self.layout() == Layout::Scroll;
+        let words = match self.held {
+            _ if self.tv && self.bars => "Left and right go along the menu · Back returns to the page".into(),
+            _ if self.afar && self.scrolls() => "Up and down move the page · OK opens the menu · Back closes the book".into(),
+            _ if self.afar => "Left and right turn the page · OK or up opens the menu · Back closes the book".into(),
+            Hand::Pointer if !self.touched => return None,
+            Hand::Pointer if self.hand == Some(Hold::Eraser) => "Drag over a line to erase it · Done stops drawing".into(),
+            Hand::Pointer if self.hand.is_some() => "Draw with a finger or a pen · Done stops drawing".into(),
+            Hand::Pointer => {
+                let turn = if scrolls { "Swipe up or down to scroll" } else { "Tap a side to turn the page" };
+                let more = if self.pictures() { "pinch to zoom" } else { "drag over words to mark them" };
+                format!("{turn} · tap the middle to hide the bars · {more}")
             }
-            _ if self.afar => Some("Left and right turn the page · OK or up opens the menu · Back closes the book"),
-            Hand::Pointer => None,
-            Hand::Keyboard => Some("Space next · Page Up back · Ctrl+F search · Ctrl+K display · Ctrl+D bookmark · Esc close"),
-            Hand::Remote => None,
-            Hand::Pad(_) => Some("Shoulder buttons turn the page · triggers size · Options display · Menu hides the bars · Back closes"),
-        }
+            Hand::Keyboard => {
+                let ctrl = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+                if self.hand.is_some() {
+                    format!("{ctrl}Z undo · {ctrl}Y redo · Esc stops drawing")
+                } else {
+                    format!(
+                        "Space on · Shift+Space back · {ctrl}F search · {ctrl}T contents · {ctrl}K display · {ctrl}D bookmark · Esc close"
+                    )
+                }
+            }
+            // A remote always reads from afar.
+            Hand::Remote => return None,
+            Hand::Pad(pad) => {
+                let [turn, size, display, back] = match pad {
+                    Pad::Letters => ["LB RB", "LT RT", "X", "B"],
+                    Pad::Crossed => ["L R", "ZL ZR", "Y", "B"],
+                    Pad::Shapes => ["L1 R1", "L2 R2", "Square", "Circle"],
+                };
+                format!("{turn} turn the page · {size} size · {display} display · Menu hides the bars · {back} closes")
+            }
+        };
+        Some(words)
     }
 
     /// What a colour of a highlight means to the person, or its name.
@@ -510,7 +578,8 @@ impl Reading {
 
     // What is done on other threads.
 
-    fn turn(&mut self, to: Turn, work: &Work, look: &Look) -> Asks {
+    /// Turns the page. A chapter or a strip that is scrolled moves by most of a screen.
+    pub fn turn(&mut self, to: Turn, work: &Work, look: &Look) -> Asks {
         self.unselect();
         self.bars &= !self.afar || self.away;
         self.hint = false;
@@ -720,8 +789,8 @@ impl Reading {
             ("faster", "Faster", How::default()),
             ("stop", "Stop", How::default()),
         ];
-        let all = all.into_iter().map(|(part, label, how)| (format!("aloud/{part}"), label.to_owned(), how, None)).collect();
-        self.strip(d, r, "aloud", all);
+        let all = all.into_iter().map(|(part, label, how)| (format!("aloud/{part}"), label.to_owned(), how, Sign::Words)).collect();
+        self.strip(d, r, "aloud", vec![all]);
     }
 
     // The dictionary.
@@ -947,16 +1016,26 @@ impl Reading {
         all
     }
 
+    /// The line of the tool in hand.
+    fn nib(&self) -> Nib {
+        self.nibs[self.hand.unwrap_or(Hold::Pen).slot()]
+    }
+
+    fn change_nib(&mut self, how: impl FnOnce(&mut Nib)) {
+        how(&mut self.nibs[self.hand.unwrap_or(Hold::Pen).slot()]);
+    }
+
     /// The line these points of the window make, in the page's own points.
     fn stroke(&self, points: &[[f32; 3]]) -> Stroke {
-        let (tool, thin, opacity) = self.hand.unwrap_or(Hand::Pen).draws();
+        let (tool, thin) = self.hand.unwrap_or(Hold::Pen).draws();
+        let nib = self.nib();
         // A page of words takes the line in its own page's points; a page of pictures in the window's.
         let points = points.iter().map(|[x, y, p]| {
             let (x, y) = if self.pictures() { (*x, *y) } else { self.inside(*x, *y) };
             [x, y, *p]
         });
-        let width = thin * [1.0, 1.7, 2.8][self.thick.min(2)];
-        Stroke { id: 0, tool, width, opacity, color: INKS[self.ink.min(INKS.len() - 1)].1.into(), points: points.collect() }
+        let (width, opacity) = (thin * WIDTHS[nib.thick].1, COVERS[nib.cover].1);
+        Stroke { id: 0, tool, width, opacity, color: INKS[nib.ink].1.into(), points: points.collect() }
     }
 
     fn edit(&mut self, mark: Mark) {
@@ -977,7 +1056,8 @@ impl Reading {
         }
         (self.tv, self.afar) = (v.tv, v.tv || self.held == witty_shell::Hand::Remote);
         let hints = self.legend().filter(|_| self.bars);
-        let (top, foot) = (size * 3.8, if hints.is_some() { size * 4.8 } else { size * 2.8 });
+        let under = if hints.is_some() { size * if w < size * 60.0 { 2.6 } else { 2.0 } } else { 0.0 };
+        let (top, foot) = ((size * 3.8).max(50.0), (size * 2.8).max(44.0) + under);
         let small = if v.tv { 0.9 } else { 0.8 };
         let whole = Rect::new(i.left, i.top, w - i.left - i.right, h - i.top - i.bottom);
         // A panel stands beside the page where there is room for both, and over it where there isn't.
@@ -1063,11 +1143,10 @@ impl Reading {
         }
         self.above = stops_from(&d, from);
         if self.bars {
-            let under = if hints.is_some() { size * 2.0 } else { 0.0 };
             let y = whole.bottom() - foot;
             d.surface("foot", Rect::new(edge.x, y, edge.w, edge.bottom() - y), 0.0);
             self.foot(&mut d, Rect::new(whole.x, whole.bottom() - foot, whole.w, foot - under));
-            if let Some(words) = hints {
+            if let Some(words) = &hints {
                 let line = Rect::new(whole.x, whole.bottom() - under, whole.w, under);
                 if !self.tv {
                     d.surface("legend", line, 0.0);
@@ -1078,7 +1157,7 @@ impl Reading {
                 d.words("legend/words", Rect::new(inner.x, inner.y + (inner.h - high) / 2.0, inner.w, high), words, style, Role::Status);
             }
         }
-        if let Some(words) = self.legend().filter(|_| self.hint && !self.bars) {
+        if let Some(words) = &self.legend().filter(|_| self.hint && !self.bars) {
             // In the margin under the page, where no book has words.
             let style = TextStyle::new(size * small, d.theme.text_secondary).lines(1).centered();
             let (wide, high) = d.measure(words, &style, whole.w - size * 2.0);
@@ -1147,11 +1226,10 @@ impl Reading {
             let node = scene.push(&format!("{READ}/ink"), *at, None, image(url));
             node.access = Some(Access::new(Role::Image, "What you drew on this page"));
         }
-        let line = self.drag.as_ref().filter(|d| d.moved && self.hand.is_some_and(|h| h != Hand::Eraser));
+        let line = self.drag.as_ref().filter(|d| d.moved && self.hand.is_some_and(|h| h != Hold::Eraser));
         if let Some(points) = line.map(|d| d.points.clone()) {
             let mut stroke = self.stroke(&points);
             stroke.points = points;
-            stroke.width = self.hand.unwrap_or(Hand::Pen).draws().1 * [1.0, 1.7, 2.8][self.thick.min(2)];
             let at = ink::around(std::slice::from_ref(&stroke), self.area);
             if let Some(picture) = ink::picture(&[stroke], at, scale) {
                 self.made += 1;
@@ -1165,7 +1243,7 @@ impl Reading {
 
     fn top(&mut self, d: &mut Draw<'_>, r: Rect) {
         let (size, gap) = (d.size, d.size * 0.3);
-        let high = size * 3.1;
+        let high = d.tall(3.1);
         let y = r.y + (r.h - high) / 2.0;
         let back = d.wide("Close");
         d.button("close", "top", Rect::new(r.x + gap, y, back, high), "Close", How { flat: true, ..How::default() });
@@ -1296,65 +1374,99 @@ impl Reading {
         self.shown_bar = bar;
     }
 
-    /// The tools for drawing, in one or more rows over the foot of the page.
+    /// The tools for drawing, in one or more rows over the foot of the page: what is in hand, then its line, then
+    /// what takes back.
     fn tools(&mut self, d: &mut Draw<'_>, r: Rect) {
-        let mut all: Vec<(String, String, How, Option<Rgba>)> = Vec::new();
-        for (hand, part, label) in Hand::ALL {
-            all.push((format!("hand/{part}"), label.into(), How { on: Some(self.hand == Some(hand)), ..How::default() }, None));
+        let on = |on: bool| How { on: Some(on), ..How::default() };
+        let hands = Hold::ALL
+            .iter()
+            .map(|(hand, part, label)| (format!("hand/{part}"), (*label).to_owned(), on(self.hand == Some(*hand)), Sign::Words));
+        let mut groups: Vec<Vec<Tooth>> = vec![hands.collect()];
+        if self.hand != Some(Hold::Eraser) {
+            let (nib, ink) = (self.nib(), d.theme.text);
+            groups.push(
+                INKS.iter()
+                    .enumerate()
+                    .map(|(n, (label, hex))| {
+                        (format!("ink/{n}"), format!("{label} ink"), on(nib.ink == n), Sign::Only(ink::colour(hex), 1.2))
+                    })
+                    .collect(),
+            );
+            let widths = WIDTHS.iter().enumerate().map(|(n, (label, _))| {
+                (format!("thick/{n}"), (*label).to_owned(), on(nib.thick == n), Sign::Only(ink, [0.3, 0.6, 1.1][n]))
+            });
+            let covers = COVERS.iter().enumerate().map(|(n, (label, cover))| {
+                let Rgba([red, green, blue, _]) = ink;
+                let shade = Rgba([red, green, blue, (cover * 255.0) as u8]);
+                (format!("cover/{n}"), (*label).to_owned(), on(nib.cover == n), Sign::Only(shade, 1.2))
+            });
+            groups.push(widths.collect());
+            groups.push(covers.collect());
         }
-        if self.hand != Some(Hand::Eraser) {
-            for (n, label) in ["Thin", "Medium", "Thick"].into_iter().enumerate() {
-                all.push((format!("thick/{n}"), label.into(), How { on: Some(self.thick == n), ..How::default() }, None));
-            }
-            for (n, (label, hex)) in INKS.iter().enumerate() {
-                all.push((format!("ink/{n}"), (*label).into(), How { on: Some(self.ink == n), ..How::default() }, Rgba::parse(hex)));
-            }
-        }
+        let mut last: Vec<Tooth> = Vec::new();
         for (part, label, can) in [("undo", "Undo", self.history.can_undo()), ("redo", "Redo", self.history.can_redo())] {
             if can {
-                all.push((part.into(), label.into(), How::default(), None));
+                last.push((part.into(), label.into(), How::default(), Sign::Words));
             }
         }
-        all.push(("hand/none".into(), "Done".into(), How { main: true, ..How::default() }, None));
-        self.strip(d, r, "tools", all);
+        last.push(("hand/none".into(), "Done".into(), How { main: true, ..How::default() }, Sign::Words));
+        groups.push(last);
+        self.strip(d, r, "tools", groups);
     }
 
     /// What can be done with the words that are selected.
     fn chosen(&mut self, d: &mut Draw<'_>, r: Rect) {
-        let mut all: Vec<(String, String, How, Option<Rgba>)> = Vec::new();
+        let (mut colours, mut all): (Vec<Tooth>, Vec<Tooth>) = Default::default();
         if self.book.keeps_marks() {
-            all.extend(
-                COLOURS.iter().map(|(name, label, hex)| {
-                    (format!("colour/{name}"), self.called_colour(name, label), How::default(), Rgba::parse(hex))
-                }),
-            );
-            all.push(("note-new".into(), "Add a note".into(), How::default(), None));
+            colours.extend(COLOURS.iter().map(|(name, label, hex)| {
+                (format!("colour/{name}"), self.called_colour(name, label), How::default(), Sign::Dot(ink::colour(hex)))
+            }));
+            all.push(("note-new".into(), "Add a note".into(), How::default(), Sign::Words));
         }
         if self.can_hear() {
-            all.push(("define".into(), "Look up".into(), How::default(), None));
-            all.push(("aloud/from".into(), "Read aloud from here".into(), How::default(), None));
+            all.push(("define".into(), "Look up".into(), How::default(), Sign::Words));
+            all.push(("aloud/from".into(), "Read aloud from here".into(), How::default(), Sign::Words));
         }
         for (part, label) in [("copy", "Copy"), ("cite", "Copy with its source"), ("unselect", "Cancel")] {
-            all.push((part.into(), label.into(), How::default(), None));
+            all.push((part.into(), label.into(), How::default(), Sign::Words));
         }
-        self.strip(d, r, "chosen", all);
+        self.strip(d, r, "chosen", vec![colours, all]);
     }
 
-    fn strip(&self, d: &mut Draw<'_>, r: Rect, name: &str, all: Vec<(String, String, How, Option<Rgba>)>) {
-        let (size, gap, high) = (d.size, d.size * 0.4, d.size * 2.9);
-        let most = r.w - size * 2.0;
-        let mut rows: Vec<Vec<(usize, f32)>> = vec![Vec::new()];
+    /// Buttons over the foot of the page. A group stays in one row where a row has room for it.
+    fn strip(&self, d: &mut Draw<'_>, r: Rect, name: &str, groups: Vec<Vec<Tooth>>) {
+        let (size, gap, high) = (d.size, d.size * 0.4, d.tall(2.9));
+        let (apart, most) = (size * 0.9, r.w - size * 2.0);
+        // Each row has the buttons in it, with how far each is from the one before it and how wide it is.
+        let mut rows: Vec<Vec<(&Tooth, f32, f32)>> = vec![Vec::new()];
         let mut used = 0.0;
-        for (n, (_, label, _, swatch)) in all.iter().enumerate() {
-            let wide = d.wide(label) + if swatch.is_some() { size } else { 0.0 };
-            if used + wide + gap > most && used > 0.0 {
+        for group in &groups {
+            let wides: Vec<f32> = group
+                .iter()
+                .map(|(_, label, _, sign)| match sign {
+                    Sign::Words => d.wide(label),
+                    Sign::Dot(_) => d.wide(label) + size,
+                    Sign::Only(..) => high,
+                })
+                .collect();
+            let whole: f32 = wides.iter().map(|w| w + gap).sum();
+            let mut before = if used > 0.0 { apart } else { 0.0 };
+            if used > 0.0 && used + before + whole > most {
                 rows.push(Vec::new());
-                used = 0.0;
+                (used, before) = (0.0, 0.0);
             }
-            used += wide + gap;
-            rows.last_mut().expect("there is one").push((n, wide));
+            for (tooth, wide) in group.iter().zip(wides) {
+                if used + before + wide > most && used > 0.0 {
+                    rows.push(Vec::new());
+                    (used, before) = (0.0, 0.0);
+                }
+                rows.last_mut().expect("there is one").push((tooth, before, wide));
+                used += before + wide;
+                before = gap;
+            }
         }
-        let wide_of = |row: &Vec<(usize, f32)>| row.iter().map(|(_, w)| w + gap).sum::<f32>() - gap;
+        rows.retain(|row| !row.is_empty());
+        let wide_of = |row: &Vec<(&Tooth, f32, f32)>| row.iter().map(|(_, before, w)| before + w).sum::<f32>();
         let wide = rows.iter().map(wide_of).fold(0.0, f32::max) + gap * 2.0;
         let tall = rows.len() as f32 * (high + gap) + gap;
         let ground = Rect::new(r.x + (r.w - wide) / 2.0, r.bottom() - tall - size * 0.6, wide, tall);
@@ -1362,17 +1474,30 @@ impl Reading {
         let mut y = ground.y + gap;
         for row in rows {
             let mut x = r.x + (r.w - wide_of(&row)) / 2.0;
-            for (n, wide) in row {
-                let (part, label, how, swatch) = &all[n];
+            for ((part, label, how, sign), before, wide) in row {
+                x += before;
                 let rect = Rect::new(x, y, wide, high);
-                d.button(part, name, rect, label, How { dot: if swatch.is_some() { size } else { 0.0 }, ..*how });
-                if let Some(colour) = swatch {
+                let middle = |across: f32, x: f32| Rect::new(x, y + (high - across) / 2.0, across, across);
+                let (colour, dot) = match sign {
+                    Sign::Words => {
+                        d.button(part, name, rect, label, *how);
+                        x += wide;
+                        continue;
+                    }
                     // The dot stands before the words, which are centred in what is left.
-                    let dot = Rect::new(x + size * 0.7, y + (high - size * 0.8) / 2.0, size * 0.8, size * 0.8);
-                    let paint = Paint::Box { fill: Fill::Solid(*colour), radius: size * 0.4, border: Some((1.0, d.theme.border)) };
-                    d.scene.push(&format!("{READ}/{part}/dot"), dot, None, paint);
-                }
-                x += wide + gap;
+                    Sign::Dot(colour) => {
+                        d.button(part, name, rect, label, How { dot: size, ..*how });
+                        (*colour, middle(size * 0.8, x + size * 0.7))
+                    }
+                    Sign::Only(colour, across) => {
+                        d.button(part, name, rect, "", *how);
+                        d.called(part, label);
+                        (*colour, middle(size * across, x + (wide - size * across) / 2.0))
+                    }
+                };
+                let paint = Paint::Box { fill: Fill::Solid(colour), radius: dot.w / 2.0, border: Some((1.0, d.theme.outline)) };
+                d.scene.push(&format!("{READ}/{part}/dot"), dot, None, paint);
+                x += wide;
             }
             y += high + gap;
         }
@@ -1398,7 +1523,7 @@ impl Reading {
         let mut y = r.y + edge;
         d.words(
             "panel/title",
-            Rect::new(r.x + edge, y + size * 0.6, r.w - close - edge * 3.0, size * 2.0),
+            Rect::new(r.x + edge, y + size * 0.75, r.w - close - edge * 3.0, size * 2.0),
             title,
             d.theme.title(size * 1.15),
             Role::Heading,
@@ -1406,12 +1531,12 @@ impl Reading {
         d.button(
             "panel-close",
             "",
-            Rect::new(r.right() - close - edge * 0.5, y, close, size * 2.9),
+            Rect::new(r.right() - close - edge * 0.5, y, close, d.tall(2.9)),
             "Close",
             How { flat: true, ..How::default() },
         );
         d.called("panel-close", "Close this panel");
-        y += size * 3.6;
+        y += d.tall(2.9) + size * 0.7;
         let list = |y: f32| Rect::new(r.x, y, r.w, (r.bottom() - y).max(1.0));
         let row = |y: f32| Rect::new(edge * 0.45, y, r.w - edge * 0.9, 0.0);
         let none = |d: &mut Draw<'_>, y: f32, words: &str| {
@@ -1438,16 +1563,16 @@ impl Reading {
             Panel::Find => {
                 d.field(
                     "find",
-                    Rect::new(r.x + edge, y, r.w - edge * 2.0, size * 2.5),
+                    Rect::new(r.x + edge, y, r.w - edge * 2.0, d.tall(2.5)),
                     "Words to look for",
                     "Words to look for",
                     &self.find,
                     "find-now",
                 );
-                y += size * 3.2;
+                y += d.tall(2.5) + size * 0.7;
                 let go = d.wide("Search");
-                d.button("find-now", "", Rect::new(r.x + edge, y, go, size * 2.3), "Search", How { main: true, ..How::default() });
-                y += size * 3.0;
+                d.button("find-now", "", Rect::new(r.x + edge, y, go, d.tall(2.3)), "Search", How { main: true, ..How::default() });
+                y += d.tall(2.3) + size * 0.7;
                 match &self.hits {
                     _ if self.looking => none(d, y, "Looking…"),
                     None => {}
@@ -1475,9 +1600,9 @@ impl Reading {
                 d.scrolls("panel/list", list(y), before);
                 let mut at = 0.0;
                 for (part, label, on) in self.more.clone() {
-                    let rect = Rect::new(edge, at, r.w - edge * 2.0, size * 3.2);
+                    let rect = Rect::new(edge, at, r.w - edge * 2.0, d.tall(3.2));
                     d.button(part, "more", rect, label, How { on, ..How::default() });
-                    at += size * 3.7;
+                    at += d.tall(3.2) + size * 0.5;
                 }
                 d.ends(at + edge);
             }
@@ -1485,15 +1610,15 @@ impl Reading {
                 let style = TextStyle::new(size, d.theme.text).lines(60);
                 y += d.words("foot-note", Rect::new(r.x + edge, y, r.w - edge * 2.0, 0.0), &words, style, Role::Text) + size;
                 let go = d.wide("Go to it");
-                d.button("note-go", "", Rect::new(r.x + edge, y, go, size * 2.3), "Go to it", How::default());
+                d.button("note-go", "", Rect::new(r.x + edge, y, go, d.tall(2.3)), "Go to it", How::default());
             }
             Panel::Word => {
-                let field = Rect::new(r.x + edge, y, r.w - edge * 2.0, size * 2.5);
+                let field = Rect::new(r.x + edge, y, r.w - edge * 2.0, d.tall(2.5));
                 d.field("word", field, "Word to look up", "Word to look up", &self.word, "define-now");
-                y += size * 3.2;
+                y += d.tall(2.5) + size * 0.7;
                 let go = d.wide("Look up");
-                d.button("define-now", "", Rect::new(r.x + edge, y, go, size * 2.3), "Look up", How { main: true, ..How::default() });
-                y += size * 3.0;
+                d.button("define-now", "", Rect::new(r.x + edge, y, go, d.tall(2.3)), "Look up", How { main: true, ..How::default() });
+                y += d.tall(2.3) + size * 0.7;
                 self.meanings(d, list(y), before);
             }
             Panel::Notes => {
@@ -1501,12 +1626,12 @@ impl Reading {
                 for (part, label, can) in [("undo", "Undo", self.history.can_undo()), ("redo", "Redo", self.history.can_redo())] {
                     if can {
                         let wide = d.wide(label);
-                        d.button(part, "history", Rect::new(x, y, wide, size * 2.2), label, How::default());
+                        d.button(part, "history", Rect::new(x, y, wide, d.tall(2.2)), label, How::default());
                         x += wide + size * 0.4;
                     }
                 }
                 if self.history.can_undo() || self.history.can_redo() {
-                    y += size * 2.8;
+                    y += d.tall(2.2) + size * 0.6;
                 }
                 let marks = self.book.marks();
                 if marks.is_empty() {
@@ -1538,13 +1663,13 @@ impl Reading {
                         d.button(
                             &format!("{part}/{}", m.id),
                             "list",
-                            Rect::new(x, at, wide, size * 2.0),
+                            Rect::new(x, at, wide, d.tall(2.0)),
                             label,
                             How { danger: part == "delete", ..How::default() },
                         );
                         x += wide + size * 0.4;
                     }
-                    at += size * 2.6;
+                    at += d.tall(2.0) + size * 0.6;
                 }
                 d.ends(at + edge);
             }
@@ -1557,11 +1682,11 @@ impl Reading {
                     let label = label.as_str();
                     let wide = d.wide(label) + size * 0.9;
                     if x + wide > r.right() - edge {
-                        (x, y) = (r.x + edge, y + size * 2.6);
+                        (x, y) = (r.x + edge, y + d.tall(2.2) + size * 0.4);
                     }
                     let how = How { on: Some(note.colour == name), dot: size * 0.9, ..How::default() };
-                    d.button(&format!("tint/{name}"), "tints", Rect::new(x, y, wide, size * 2.2), label, how);
-                    let dot = Rect::new(x + size * 0.7, y + size * 0.75, size * 0.7, size * 0.7);
+                    d.button(&format!("tint/{name}"), "tints", Rect::new(x, y, wide, d.tall(2.2)), label, how);
+                    let dot = Rect::new(x + size * 0.7, y + (d.tall(2.2) - size * 0.7) / 2.0, size * 0.7, size * 0.7);
                     let fill = Fill::Solid(ink::colour(hex));
                     d.scene.push(
                         &format!("{READ}/tint/{name}/dot"),
@@ -1571,7 +1696,7 @@ impl Reading {
                     );
                     x += wide + size * 0.4;
                 }
-                y += size * 3.0;
+                y += d.tall(2.3) + size * 0.7;
                 let high = (r.bottom() - y - size * 8.0).clamp(size * 5.0, size * 16.0);
                 d.field(
                     "note",
@@ -1593,9 +1718,9 @@ impl Reading {
                 for (part, label, how) in all {
                     let wide = d.wide(label);
                     if x + wide > r.right() - edge {
-                        (x, y) = (r.x + edge, y + size * 2.7);
+                        (x, y) = (r.x + edge, y + d.tall(2.3) + size * 0.4);
                     }
-                    d.button(part, "note-actions", Rect::new(x, y, wide, size * 2.3), label, how);
+                    d.button(part, "note-actions", Rect::new(x, y, wide, d.tall(2.3)), label, how);
                     x += wide + size * 0.4;
                 }
             }
@@ -1739,7 +1864,7 @@ impl Reading {
         }
         let Some(drag) = self.drag.take() else { return };
         match self.hand {
-            Some(Hand::Eraser) => self.touches.push(Touch::Erase(drag.points)),
+            Some(Hold::Eraser) => self.touches.push(Touch::Erase(drag.points)),
             Some(_) => self.touches.push(Touch::Wrote(drag.points)),
             None if !drag.moved => self.touches.push(Touch::Tap(x, y)),
             // A page of pictures that isn't enlarged is turned by pulling it aside.
@@ -1839,6 +1964,9 @@ impl Reading {
             Event::Button(witty_shell::Button::Search) => return Some(self.press("find-open", work, look, ask)),
             Event::Button(witty_shell::Button::Menu) => self.bars = !self.bars,
             Event::Key { key: Key::Named(named), ctrl, .. } => match named {
+                // Of the keys for sound and pictures, the one that plays and pauses is the voice's.
+                NamedKey::MediaPlayPause if self.aloud.is_some() => return Some(self.press("aloud/pause", work, look, ask)),
+                NamedKey::MediaPlayPause => return Some(self.press("aloud", work, look, ask)),
                 NamedKey::PageDown => return Some(self.turn(Turn::Next, work, look)),
                 NamedKey::PageUp => return Some(self.turn(Turn::Back, work, look)),
                 NamedKey::Home if !ctrl => return Some(self.turn(Turn::First, work, look)),
@@ -2014,11 +2142,12 @@ impl Reading {
             "draw" if self.hand.is_some() => self.hand = None,
             "draw" => {
                 self.unselect();
-                (self.hand, self.panel) = (Some(Hand::Pen), Panel::None);
+                (self.hand, self.panel) = (Some(Hold::Pen), Panel::None);
             }
-            "hand" => self.hand = Hand::ALL.iter().find(|(_, part, _)| *part == which).map(|(hand, ..)| *hand),
-            "thick" => self.thick = number.unwrap_or(0).min(2),
-            "ink" => self.ink = number.unwrap_or(0).min(INKS.len() - 1),
+            "hand" => self.hand = Hold::ALL.iter().find(|(_, part, _)| *part == which).map(|(hand, ..)| *hand),
+            "thick" => self.change_nib(|n| n.thick = number.unwrap_or(0).min(WIDTHS.len() - 1)),
+            "cover" => self.change_nib(|n| n.cover = number.unwrap_or(0).min(COVERS.len() - 1)),
+            "ink" => self.change_nib(|n| n.ink = number.unwrap_or(0).min(INKS.len() - 1)),
             "undo" => self.replay(true, work),
             "redo" => self.replay(false, work),
             "colour" => {

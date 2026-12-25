@@ -18,7 +18,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use witty_app::{Look, Place};
+use witty_app::{Look, Place, Turn};
 use witty_page::{Chrome, Deed, Outcome, Page, Space};
 use witty_paint::{Pictures, Text};
 use witty_scene::{Action, Direction, NodeId, Rgba, Scene};
@@ -94,6 +94,8 @@ pub struct Window {
     speaker: Option<Box<dyn Speaker>>,
     /// What the person is using now.
     held: witty_shell::Hand,
+    /// They press with a finger or a pen, not with a mouse.
+    touches: bool,
 }
 
 #[cfg(test)]
@@ -216,6 +218,7 @@ impl Window {
             locale: sys_locale::get_locale().unwrap_or_else(|| "en".into()),
             speaker: None,
             held: witty_shell::Hand::Pointer,
+            touches: false,
         }
     }
 
@@ -1018,6 +1021,7 @@ impl Window {
                             book.count(work);
                         }
                         book.holds(self.held);
+                        book.touched_with(self.touches);
                         ask.title(format!("{} – WittyReader", book.title()));
                         if let (Some(mark), Some(work)) = (self.mark.take(), &self.work) {
                             book.show(mark, work);
@@ -1342,6 +1346,13 @@ impl App for Window {
         self.reading.as_mut().is_some_and(|book| book.holds(hand))
     }
 
+    fn pressed_with(&mut self, pointer: witty_shell::Pointer) {
+        self.touches = pointer != witty_shell::Pointer::Mouse;
+        if let Some(book) = &mut self.reading {
+            book.touched_with(self.touches);
+        }
+    }
+
     fn focused(&mut self, scene: &Scene, id: NodeId) -> bool {
         let before = self.focused.replace(id);
         if let Some(book) = &mut self.reading {
@@ -1484,6 +1495,22 @@ impl App for Window {
                 return false;
             }
             Event::Back => return self.back(ask),
+            // Space presses what has focus, as everywhere. On the page of a book it turns it.
+            Event::Key { key: Key::Named(NamedKey::Space), shift, ctrl: false, .. } => {
+                let on_page = self.focused.is_none_or(|id| id == Reading::page());
+                if !on_page || self.reading.is_none() {
+                    ask.press(NamedKey::Enter);
+                    return true;
+                }
+                let look = self.look(true);
+                if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
+                    let asks = book.turn(if *shift { Turn::Back } else { Turn::Next }, work, &look);
+                    self.asks(asks, ask);
+                    ask.refresh();
+                }
+                return true;
+            }
+            Event::Key { key: Key::Char('['), ctrl: true, .. } => return self.back(ask),
             Event::Key { key: Key::Char(c), ctrl: true, .. } => match c {
                 'o' => {
                     self.command("addFiles", "", &Default::default(), ask);

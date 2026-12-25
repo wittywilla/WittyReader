@@ -247,6 +247,11 @@ fn format(file: &Path) -> &'static str {
     }
 }
 
+/// Whether a file is a comic.
+pub fn is_comic(file: &Path) -> bool {
+    format(file) == "comic"
+}
+
 /// A path the one way the app writes it: a folder that is reached by a link is named as what it leads to, the
 /// same as the modules name it. A file that is gone keeps its name in the folder it was in.
 fn whole(path: &Path) -> PathBuf {
