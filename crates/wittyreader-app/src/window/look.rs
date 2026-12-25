@@ -167,6 +167,9 @@ impl Seen {
         self.focus = page;
         assert_eq!(self.arrow(Direction::Up, Event::Up), Some(parts::id("contents")), "{name}: up brings the bar back");
         assert!(shown(self), "{name}: the bars are back");
+        let at = self.focus;
+        self.draw(&name.replace("-on", "-menu"), &TOUR[3..]);
+        self.focus = at;
         let along = self.arrow(Direction::Right, Event::Right);
         assert_eq!(along, Some(parts::id("find-open")), "{name}: right goes along the bar");
         assert_eq!(self.arrow(Direction::Down, Event::Down), Some(parts::id("seek")), "{name}: down goes to the foot");

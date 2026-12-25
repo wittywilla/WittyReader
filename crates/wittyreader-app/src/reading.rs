@@ -178,6 +178,8 @@ pub struct Reading {
     /// The screen is a TV, or a remote is in hand: the bars are gone to, and are away while the page is read.
     afar: bool,
     tv: bool,
+    /// How the book is read with a remote is still to be said: until the first page is turned or the bars are used.
+    hint: bool,
     /// What takes focus in the bar at the top.
     above: Vec<NodeId>,
     /// Focus is in something around the page.
@@ -333,6 +335,7 @@ impl Reading {
             bars: true,
             afar: false,
             tv: false,
+            hint: false,
             above: Vec::new(),
             away: false,
             panel: Panel::None,
@@ -509,6 +512,7 @@ impl Reading {
     fn turn(&mut self, to: Turn, work: &Work, look: &Look) -> Asks {
         self.unselect();
         self.bars &= !self.afar || self.away;
+        self.hint = false;
         if self.turning {
             self.then = Some(to);
             return Asks::Nothing;
@@ -965,6 +969,11 @@ impl Reading {
         let (v, size) = (a.viewport, 14.0 * a.viewport.comfort.text_scale);
         let (w, h) = v.size;
         let i = v.insets;
+        if v.tv != self.tv {
+            // On a TV a book opens as it is read, with a line that says how, and nothing over its first words.
+            self.bars = !v.tv || self.panel != Panel::None;
+            self.hint = v.tv;
+        }
         (self.tv, self.afar) = (v.tv, v.tv || self.held == witty_shell::Hand::Remote);
         let hints = self.legend().filter(|_| self.bars);
         let (top, foot) = (size * 3.8, if hints.is_some() { size * 4.8 } else { size * 2.8 });
@@ -1067,6 +1076,15 @@ impl Reading {
                 let high = d.measure(words, &style, inner.w).1.min(line.h);
                 d.words("legend/words", Rect::new(inner.x, inner.y + (inner.h - high) / 2.0, inner.w, high), words, style, Role::Status);
             }
+        }
+        if let Some(words) = self.legend().filter(|_| self.hint && !self.bars) {
+            // In the margin under the page, where no book has words.
+            let style = TextStyle::new(size * small, d.theme.text_secondary).lines(1).centered();
+            let (wide, high) = d.measure(words, &style, whole.w - size * 2.0);
+            let (wide, tall) = (wide + size * 2.0, high + size * 0.7);
+            let r = Rect::new(whole.x + (whole.w - wide) / 2.0, whole.bottom() - tall, wide, tall);
+            d.surface("hint", r, tall / 2.0);
+            d.words("hint/words", Rect::new(r.x + size, r.y + size * 0.35, wide - size * 2.0 + 2.0, high), words, style, Role::Status);
         }
         let from = d.scene.nodes.len();
         if self.hand.is_some() {
@@ -1208,7 +1226,8 @@ impl Reading {
         } else {
             Rect::new(left, r.y, most, r.h)
         };
-        if title.w > size * 11.0 || (wide <= most && most > 0.0) {
+        // On a TV it is whole or isn't there: the person knows what they opened.
+        if (title.w > size * 11.0 && !self.tv) || (wide <= most && most > 0.0) {
             let words = d.measure(self.book.title(), &style, title.w).1;
             d.words(
                 "title",
@@ -1618,6 +1637,8 @@ impl Reading {
                 self.strip.first().copied().or_else(|| there(seek))
             }
             Direction::Down if self.afar && from == seek => there(page),
+            // The page lies under the bars of a TV, so what is nearest isn't always in the bar.
+            Direction::Left | Direction::Right if self.afar && self.above.contains(&from) => within(&self.above).or(Some(from)),
             Direction::Down if from == page => self.strip.first().copied(),
             Direction::Up if from == seek => self.strip.first().copied().or_else(|| there(page)).or_else(|| self.beside.last().copied()),
             // From the bar at the top: into a panel under it, and else to the page.
@@ -1662,7 +1683,7 @@ impl Reading {
 
     /// Brings the bars back for a remote or a controller, and goes to them.
     fn show_bars(&mut self, ask: &mut Ask) {
-        self.bars = true;
+        (self.bars, self.hint) = (true, false);
         let first = if self.book.contents().is_empty() { "find-open" } else { "contents" };
         ask.focus(id(first));
     }

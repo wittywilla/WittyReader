@@ -292,6 +292,11 @@ fn card(b: &Shown, action: Action) -> Item {
     item
 }
 
+/// Whether someone is in the middle of a book.
+fn is_begun(b: &Shown) -> bool {
+    b.opened.is_some() && !b.missing && !b.done && b.reached < 1.0
+}
+
 /// A drawing of an open book with a ribbon where the reading stopped, for beside the book to go on with. The SDK's
 /// own drawing for that place is of a film that was stopped.
 fn left_open(reached: f64) -> String {
@@ -440,7 +445,8 @@ fn server_page(shelf: &Shelf, shelf_asked: bool) -> Vec<Section> {
     s
 }
 
-fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>) -> Option<Page> {
+/// `tv`: it is for a TV, where nothing is dragged, and what is begun is seen without going anywhere.
+fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>, tv: bool) -> Option<Page> {
     let given = |k: &str| params.get(k).map_or("", String::as_str);
     let (title, icon, sections) = match id.strip_prefix("wittyreader-")? {
         // Nothing is on the shelf yet: what the app does, the ways to begin, and how it should look.
@@ -450,15 +456,16 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>) -> Option
             } else {
                 "There are no books in your folders yet. New ones show up here on their own as soon as they are in a folder."
             };
+            let private = if tv {
+                "Your files stay where they are, and nothing leaves this device."
+            } else {
+                "Your files stay where they are, and nothing leaves this device. You can also drop files on this window."
+            };
             let ways = Section {
                 children: vec![
                     button("files", "Open a book", "book", "addFiles", true),
                     filled("begin", "List", json!({}), "begin"),
-                    section(
-                        "private",
-                        "Text",
-                        json!({"text": "Your files stay where they are, and nothing leaves this device. You can also drop files on this window.", "format": "plain", "role": "caption"}),
-                    ),
+                    section("private", "Text", json!({"text": private, "format": "plain", "role": "caption"})),
                 ],
                 ..section("ways", "Stack", json!({"gap": "m"}))
             };
@@ -472,8 +479,15 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>) -> Option
             let mut tools = Vec::new();
             if group.is_none() {
                 if ["search", "format", "state"].iter().all(|k| given(k).is_empty()) {
-                    s.push(filled("now", "Hero", json!({"style": "continue", "title": "Continue reading"}), "now"));
-                    s.push(filled("reading", "Shelf", json!({"title": "Also open", "cardStyle": "book"}), "reading"));
+                    let now = filled("now", "Hero", json!({"style": "continue", "title": "Continue reading"}), "now");
+                    let reading = filled("reading", "Shelf", json!({"title": "Also open", "cardStyle": "book"}), "reading");
+                    let begun = shelf.books.iter().filter(|b| is_begun(b)).count();
+                    if tv && begun > 1 {
+                        // One above the other, the second wouldn't fit on the screen.
+                        s.push(halves(now, reading));
+                    } else {
+                        s.extend([now, reading]);
+                    }
                 }
                 let asked = ["search", "format", "state"].iter().any(|k| !given(k).is_empty());
                 tools.push(heading("all", if asked { "What was found" } else { "All books" }));
@@ -781,8 +795,7 @@ impl Data<'_> {
 
     /// The books that were begun, the last one that was open first.
     fn begun(&self) -> Vec<&Shown> {
-        let mut found: Vec<&Shown> =
-            self.shelf.books.iter().filter(|b| b.opened.is_some() && !b.missing && !b.done && b.reached < 1.0).collect();
+        let mut found: Vec<&Shown> = self.shelf.books.iter().filter(|b| is_begun(b)).collect();
         found.sort_by_key(|b| std::cmp::Reverse(b.opened));
         found
     }
@@ -1387,7 +1400,7 @@ pub fn is_new(shelf: &Shelf) -> bool {
 /// One of the app's pages, laid out for the window. `None`: there is none at this address.
 pub fn page(shelf: &Shelf, route: &str, seen: &Seen) -> Option<Document> {
     let (path, params) = split(route);
-    let page = page_of(shelf, path.strip_prefix("/page/")?, &params)?;
+    let page = page_of(shelf, path.strip_prefix("/page/")?, &params, seen.form == "tv")?;
     let data = Data { shelf, params: &params };
     let ctx = context(&data, seen);
     // The Looks make every spotlight a wide picture of a film. The one of this app is a book to go on with.
@@ -1402,7 +1415,7 @@ pub fn page(shelf: &Shelf, route: &str, seen: &Seen) -> Option<Document> {
 /// The rest of a list of a page, by the address the page says for it.
 pub fn more(shelf: &Shelf, route: &str, url: &str, seen: &Seen) -> Option<SectionItems> {
     let (path, params) = split(route);
-    let page = page_of(shelf, path.strip_prefix("/page/")?, &params)?;
+    let page = page_of(shelf, path.strip_prefix("/page/")?, &params, seen.form == "tv")?;
     let (of, asked) = split(url);
     let node = of.split_once("/sections/")?.1.split('/').next()?;
     let offset = asked.get("cursor").and_then(|c| c.parse().ok()).unwrap_or(0);
