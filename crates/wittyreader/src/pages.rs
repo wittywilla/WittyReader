@@ -492,7 +492,6 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>, tv: bool)
                 let asked = ["search", "format", "state"].iter().any(|k| !given(k).is_empty());
                 tools.push(heading("all", if asked { "What was found" } else { "All books" }));
             }
-            // The search is last: nothing then stands between it and its own button that clears it.
             let mut row = Vec::new();
             if group.is_none() {
                 row.push(button("files", "Open a book", "book", "addFiles", false));
@@ -785,10 +784,9 @@ impl Data<'_> {
             ..ItemAction::default()
         };
         let facts: Vec<String> = [b.author.clone(), percent(b)].into_iter().filter(|w| !w.is_empty()).collect();
-        // How far it is read is in its words: a bar has no color of its own in this piece of the SDK.
         let actions =
             vec![button("go", "Continue", "book", go.clone()), button("about", "About this book", "info", Action::navigate(book(&b.key)))];
-        let mut item = Item { subtitle: facts.join(" · "), actions, badges: Vec::new(), year: 0, progress: 0.0, ..card(b, go) };
+        let mut item = Item { subtitle: facts.join(" · "), actions, badges: Vec::new(), year: 0, ..card(b, go) };
         item.images.insert("screen".into(), left_open(b.reached));
         vec![item]
     }

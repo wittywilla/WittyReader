@@ -162,22 +162,6 @@ fn lowered(room: &Space, scene: &Scene) -> Option<Space> {
     (over > 0.0).then_some(room)
 }
 
-/// The way to the button that clears a search box, and back. It lies on the box, so that nothing that only looks for what
-/// stands beside the box finds it.
-fn clears(scene: &Scene, from: NodeId, direction: Direction) -> Option<NodeId> {
-    let is_box = |n: &witty_scene::Node| n.access.as_ref().is_some_and(|a| a.role == witty_scene::Role::SearchField);
-    let here = scene.node(from)?;
-    let stops = || scene.nodes.iter().filter(|n| n.focus.is_some() && n.id != from && n.scroller == here.scroller);
-    let on = |a: &witty_scene::Rect, b: &witty_scene::Rect| {
-        a.x >= b.x - 1.0 && a.right() <= b.right() + 1.0 && a.y >= b.y - 1.0 && a.bottom() <= b.bottom() + 1.0
-    };
-    match direction {
-        Direction::Right if is_box(here) => stops().find(|n| on(&n.rect, &here.rect)).map(|n| n.id),
-        Direction::Left if !is_box(here) => stops().find(|n| is_box(n) && on(&here.rect, &n.rect)).map(|n| n.id),
-        _ => None,
-    }
-}
-
 fn against(direction: Direction) -> Option<Direction> {
     Some(match direction {
         Direction::Up => Direction::Down,
