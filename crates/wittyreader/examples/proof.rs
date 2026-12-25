@@ -189,6 +189,12 @@ async fn look_at(r: &Reader, file: &Path, turn: bool, text: &mut Text) -> Result
 
 async fn run(modules: &Path, work: &Path) -> Result<(), Failed> {
     std::fs::create_dir_all(work)?;
+    // What an earlier run left would have the books further on: each run begins with none.
+    let data = work.join("data");
+    if data.exists() {
+        std::fs::remove_dir_all(&data)?;
+    }
+    let mut failed = 0;
     let files: Vec<PathBuf> = [("made-up.cbz", comic()), ("made-up.epub", book()), ("made-up.pdf", paper())]
         .into_iter()
         .map(|(n, b)| std::fs::write(work.join(n), b).map(|()| work.join(n)))
@@ -196,16 +202,21 @@ async fn run(modules: &Path, work: &Path) -> Result<(), Failed> {
     let mut text = Text::default();
     let mut left: Vec<Result<(f64, String, String), String>> = Vec::new();
     for again in [false, true] {
-        let (r, wrong) = Reader::start(modules, &work.join("data"))?;
+        let (r, wrong) = Reader::start(modules, &data)?;
         println!("{} modules, for {:?}. Wrong: {wrong:?}", r.modules().len(), r.endings());
         for (i, f) in files.iter().enumerate() {
             println!("{}{}", f.display(), if again { ", opened again" } else { "" });
             let at = look_at(&r, f, !again, &mut text).await.map_err(|e| e.to_string());
             match (&at, again) {
-                (Err(e), _) => println!("  FAILED: {e}"),
+                (Err(e), _) => {
+                    failed += 1;
+                    println!("  FAILED: {e}");
+                }
                 (_, false) => {}
                 (now, true) => {
-                    println!("  {}", if *now == left[i] { "WHERE IT WAS LEFT" } else { "FAILED: something is not as it was left" })
+                    let same = *now == left[i];
+                    failed += usize::from(!same);
+                    println!("  {}", if same { "WHERE IT WAS LEFT" } else { "FAILED: something is not as it was left" });
                 }
             }
             if !again {
@@ -214,7 +225,7 @@ async fn run(modules: &Path, work: &Path) -> Result<(), Failed> {
         }
         r.stop().await;
     }
-    Ok(())
+    if failed == 0 { Ok(()) } else { Err(format!("{failed} of the books failed").into()) }
 }
 
 fn main() -> Result<(), Failed> {
