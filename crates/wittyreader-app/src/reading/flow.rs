@@ -186,11 +186,11 @@ impl Reading {
         self.turning = true;
         if let Some(second) = self.second.clone().filter(|_| self.two()) {
             let (book, both, look, text) = (self.book.clone(), self.paired && self.full, self.sheet_look(look), self.measuring.clone());
-            a.start_book(move || async move { Done::Turned(turn_two(book, second, to, both, look, text).await) });
+            a.start(async move { Done::Turned(turn_two(book, second, to, both, look, text).await) });
             return None;
         }
         let book = self.book.clone();
-        a.start_book(move || async move { Done::Turned(book.turn(to).await.map_err(|p| said(&p))) });
+        a.start(async move { Done::Turned(book.turn(to).await.map_err(|p| said(&p))) });
         None
     }
 
@@ -202,7 +202,7 @@ impl Reading {
         self.turning = true;
         let (book, text) = (self.book.clone(), self.measuring.clone());
         self.paired_for = Some((look.width, look.height, look.text_scale));
-        a.start_book(move || async move { Done::Paired(pair(book, second, look, text).await) });
+        a.start(async move { Done::Paired(pair(book, second, look, text).await) });
     }
 
     /// The pair of pages is there.

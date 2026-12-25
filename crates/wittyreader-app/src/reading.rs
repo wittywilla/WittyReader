@@ -498,21 +498,21 @@ impl Reading {
         self.since = Instant::now();
     }
 
-    fn go<F>(&mut self, work: &Work, how: impl FnOnce(Book) -> F + Send + 'static)
+    fn go<F>(&mut self, work: &Work, how: impl FnOnce(Book) -> F)
     where
-        F: Future<Output = Result<bool, Problem>>,
+        F: Future<Output = Result<bool, Problem>> + Send + 'static,
     {
         self.turning = true;
-        let book = self.book.clone();
-        work.start_book(move || async move { Done::Turned(how(book).await.map_err(|p| said(&p))) });
+        let going = how(self.book.clone());
+        work.start(async move { Done::Turned(going.await.map_err(|p| said(&p))) });
     }
 
-    fn mark<F>(&self, work: &Work, how: impl FnOnce(Book) -> F + Send + 'static)
+    fn mark<F>(&self, work: &Work, how: impl FnOnce(Book) -> F)
     where
-        F: Future<Output = Result<String, Problem>>,
+        F: Future<Output = Result<String, Problem>> + Send + 'static,
     {
-        let book = self.book.clone();
-        work.start_book(move || async move { Done::Marked(how(book).await.map_err(|p| said(&p))) });
+        let doing = how(self.book.clone());
+        work.start(async move { Done::Marked(doing.await.map_err(|p| said(&p))) });
     }
 
     /// The page was turned, or there was none to turn to.
@@ -572,16 +572,16 @@ impl Reading {
     // Reading aloud.
 
     /// Has a sentence looked for, marked and turned to. It arrives as [`Done::Sentence`].
-    fn seek_line<F>(&mut self, work: &Work, which: impl FnOnce(Book) -> F + Send + 'static)
+    fn seek_line<F>(&mut self, work: &Work, which: impl FnOnce(Book) -> F)
     where
-        F: Future<Output = Result<Option<Sentence>, Problem>>,
+        F: Future<Output = Result<Option<Sentence>, Problem>> + Send + 'static,
     {
         let n = voice::number();
         self.aloud = Some(Aloud { n, now: None, paused: false });
-        let book = self.book.clone();
-        work.start_book(move || async move {
+        let (book, looking) = (self.book.clone(), which(self.book.clone()));
+        work.start(async move {
             let found = async {
-                let found = which(book.clone()).await?;
+                let found = looking.await?;
                 book.unselect();
                 book.say(found.as_ref()).await?;
                 Ok(found)

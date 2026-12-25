@@ -190,13 +190,6 @@ impl Work {
         self.runtime.spawn(async move { tell(what.await) });
     }
 
-    /// The same for what may open a chapter of a book. The SDK's futures for that can't be shown to the compiler
-    /// as ones that go from thread to thread, so each is made and run to its end on one thread of its own.
-    pub fn start_book<F: Future<Output = Done>>(&self, make: impl FnOnce() -> F + Send + 'static) {
-        let (tell, handle) = (self.teller(), self.runtime.handle().clone());
-        self.runtime.spawn_blocking(move || tell(handle.block_on(make())));
-    }
-
     /// What the voice tells when it said something.
     pub fn told(&self) -> crate::voice::Told {
         let tell = self.teller();

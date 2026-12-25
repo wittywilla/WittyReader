@@ -109,6 +109,7 @@ fn space(v: &Viewport) -> Space {
         reduce_transparency: v.comfort.reduce_transparency,
         bold_text: v.comfort.bold_text,
         letters: 0,
+        ..Space::default()
     }
 }
 
@@ -355,7 +356,7 @@ impl Window {
         let look = self.look(true);
         if let (Some(work), Some(library)) = (&self.work, self.library.clone()) {
             self.opening = Some(file.clone());
-            work.start_book(move || async move {
+            work.start(async move {
                 let opened = library.open(&file, &look).await.map(Box::new).map_err(|p| said(&p));
                 Done::Opened(file, opened)
             });
@@ -854,7 +855,7 @@ impl Window {
         let look = self.look(true);
         if let (Some(book), Some(work), Some(library)) = (&self.reading, &self.work, self.library.clone()) {
             let file = book.file.clone();
-            work.start_book(move || async move {
+            work.start(async move {
                 let opened = library.reader().open(&file, &look).await.map(Box::new).map_err(|p| said(&p));
                 Done::Second(file, opened)
             });
