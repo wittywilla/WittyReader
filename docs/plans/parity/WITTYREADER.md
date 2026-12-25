@@ -100,6 +100,7 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | The book's own letters | A book's fonts | done: offered while the open book brings some; fonts an EPUB scrambles aren't read |
 | Wide windows | Pages stand in the middle, and two groups beside each other | done: also two pages of words, which stay together in the middle |
 | Panels | Contents, search, notes and display stand beside the page | done: over it where the window is too narrow; opening one moves focus into it, at the chapter that is being read |
+| On a TV | Large words and a safe margin; the bars of a book come with OK or up and go when the page is gone back to | done: **Use on a TV** under How it looks, for a computer that is connected to one. Tried in pictures and with made-up key presses, not on a TV. A page of a reader module's own settings is still laid out as for a computer there, with large words |
 
 ## Looking at every page
 

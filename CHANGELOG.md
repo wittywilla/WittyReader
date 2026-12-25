@@ -10,6 +10,8 @@ What changed in WittyReader, newest first. What changed before it had a reposito
 - **A start page** that says what the app does and offers three ways to begin: open a book, add a folder, or connect to a server.
 - **The book you read last comes first**, with a button to go on. Pages stand in the middle of wide windows, with two columns where
   there are two groups.
+- **Made for a TV too.** Turn on **Use on a TV** under **How it looks**: words are large enough to read from a sofa, the page of a
+  book has the whole screen, and OK or up brings the menu back. Down goes on to the foot, and from there back to the page.
 - **When a file can't be opened, a page says why in plain words**, such as a locked PDF or a damaged book, and what you can do.
 - **Contents, search, notes and display stand beside the page**, not over it, where there is room. The contents show where you are.
 - **Your files stay where they are.** The app no longer copies them. Add files, or a **folder** it keeps looking through.

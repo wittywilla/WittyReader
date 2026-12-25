@@ -66,6 +66,9 @@ What the older app could do, and what this one can so far, is in [the parity lis
 
 The foot of an open book names the keys, remote buttons or controller buttons of what you are using. A controller's shoulder buttons turn pages.
 
+With a remote, or with **Use on a TV** turned on under **How it looks**, left and right turn the page, and OK or up brings the menu
+back. Down goes from the menu to the foot, and from there to the page.
+
 On a Mac, Command does what Ctrl does.
 
 ## Building
