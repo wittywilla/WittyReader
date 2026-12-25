@@ -152,3 +152,74 @@ impl Reader {
         }
     }
 }
+
+/// Why a file can't be opened, for the person: what is wrong with it, and what that means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// In a few words.
+    pub title: String,
+    /// In a sentence or two.
+    pub why: String,
+}
+
+impl Refusal {
+    /// What a module or the library said about a file, in plain words.
+    pub fn of(p: &Problem, file: &Path) -> Self {
+        // The host says a module's own answer only by its number, at the end of the detail.
+        let answered = p.detail.rsplit_once("the module answered ").and_then(|(_, n)| n.trim().parse::<u16>().ok());
+        let kind = match ending(file).as_str() {
+            "pdf" => "PDF",
+            "cbz" | "cbr" | "cb7" | "cbt" => "comic",
+            _ => "book",
+        };
+        let (title, why) = if !file.exists() {
+            (
+                "This file isn't there anymore".to_owned(),
+                "It was moved, renamed or deleted, or the drive it is on isn't connected.".to_owned(),
+            )
+        } else {
+            match (answered.unwrap_or(p.status), p.code.as_str()) {
+                (423, _) => (
+                    format!("This {kind} is locked with a password"),
+                    "WittyReader can't unlock it. If you know the password, save a copy without one in the app that locked it, and open that copy.".into(),
+                ),
+                (_, "locked") => (
+                    format!("This {kind} is protected"),
+                    "Its publisher's copy protection lets only their own app open it. A copy without protection opens here.".into(),
+                ),
+                (422, _) => (
+                    format!("This {kind} can't be read"),
+                    "The file is damaged, locked, or not what its name says. If you downloaded it, downloading it again often helps.".into(),
+                ),
+                (413, _) => (format!("This {kind} is too large"), "It is larger than WittyReader can open.".into()),
+                (415, _) => ("This isn't a book WittyReader can open".into(), "It opens EPUB books, PDFs, comics and a few more kinds of files.".into()),
+                (403, "WM4003") => (p.title.clone(), p.detail.clone()),
+                (401 | 403, _) => ("This file can't be read".into(), "This device doesn't let WittyReader read it. Check who may open the file.".into()),
+                _ => (format!("This {kind} can't be opened"), "Something went wrong while opening it. Try again, or open another book.".into()),
+            }
+        };
+        Self { title, why }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_is_said_in_plain_words() {
+        let dir = std::env::temp_dir();
+        let file = dir.join(format!("wittyreader-refusal-{}.pdf", std::process::id()));
+        std::fs::write(&file, b"x").unwrap();
+        let of = |status, detail: &str| Refusal::of(&Problem::new(status, "WM3004", "Something went wrong", detail), &file);
+        assert_eq!(of(502, "readerInfo: the module answered 423").title, "This PDF is locked with a password");
+        assert_eq!(of(502, "readerInfo: the module answered 422").title, "This PDF can't be read");
+        assert_eq!(of(415, "Nothing here reads this file.").title, "This isn't a book WittyReader can open");
+        for n in [400, 422, 423, 500] {
+            let said = of(502, &format!("readerInfo: the module answered {n}"));
+            assert!(!said.why.contains("module") && !said.why.contains("reader"), "{said:?}");
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(of(415, "").title, "This file isn't there anymore");
+    }
+}

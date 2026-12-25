@@ -9,7 +9,7 @@ use crate::{
     identity::{self, Prints, Record},
     kept::Kept,
     notes::{self, Backup, Note, Of},
-    reader::{Opened, Reader},
+    reader::{Opened, Reader, Refusal},
     server::{Far, Link},
     themes::{self, Named},
 };
@@ -669,7 +669,7 @@ impl Library {
                     }
                     out.files.push(path);
                 }
-                Err(p) => out.refused.push(format!("{}: {}", file_name(&path), said(&p))),
+                Err(p) => out.refused.push(format!("{}: {}.", file_name(&path), Refusal::of(&p, &path).title)),
             }
         }
         if let Err(e) = self.change(|_| {}) {

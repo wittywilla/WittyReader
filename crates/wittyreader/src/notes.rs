@@ -123,7 +123,35 @@ pub fn made(m: &Mark) -> Option<Timestamp> {
 
 /// A day as people write it, where the person is.
 pub fn day(t: Timestamp) -> String {
-    t.to_zoned_datetime(TimeZone::system()).strftime("%-d %B %Y").to_string()
+    t.to_zoned_datetime(TimeZone::system()).strftime("%B %-d, %Y").to_string()
+}
+
+/// A piece of a text that was cut out by letters, without the halves of words at its ends.
+pub fn whole_words(piece: &str) -> String {
+    let piece = piece.trim();
+    let inner = piece.trim_start_matches('…').trim_end_matches('…');
+    let (mut from, mut to) = (0, inner.len());
+    let begins = |c: char| c.is_uppercase() || !c.is_alphabetic();
+    if piece.starts_with('…') || inner.chars().next().is_some_and(|c| !begins(c)) {
+        from = inner.find(char::is_whitespace).unwrap_or(0);
+    }
+    if piece.ends_with('…') || inner.chars().next_back().is_some_and(char::is_alphanumeric) {
+        to = inner.rfind(char::is_whitespace).unwrap_or(to);
+    }
+    if from >= to {
+        return piece.to_owned();
+    }
+    let (start, end) = (if from > 0 { "…" } else { "" }, if to < inner.len() { "…" } else { "" });
+    format!("{start}{}{end}", inner[from..to].trim())
+}
+
+/// The words a mark is known by in a list: what was highlighted, or for a bookmark how its page begins.
+pub fn quoted(m: &Mark) -> String {
+    match (m.quote.trim(), m.kind.as_str()) {
+        ("", _) => called(m).to_owned(),
+        (quote, "bookmark") => whole_words(quote),
+        (quote, _) => quote.to_owned(),
+    }
 }
 
 /// What a mark is called.
@@ -226,6 +254,15 @@ mod tests {
         assert_eq!(Backup::read(&serde_json::to_vec(&of).unwrap()).unwrap(), of);
         assert!(Backup::read(b"{}").is_err());
         assert!(Backup::read(br#"{"format":"wittyreader-notes","version":2}"#).is_err());
+    }
+
+    #[test]
+    fn a_piece_of_a_text_ends_and_begins_with_whole_words() {
+        assert_eq!(whole_words("heir ropes allowed. Wren counted them with t"), "…ropes allowed. Wren counted them with…");
+        assert_eq!(whole_words("…er because it felt like an ans…"), "…because it felt like an…");
+        assert_eq!(whole_words("The tide went out."), "The tide went out.");
+        assert_eq!(whole_words("word"), "word");
+        assert_eq!(whole_words(""), "");
     }
 
     #[test]

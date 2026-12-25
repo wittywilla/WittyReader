@@ -146,8 +146,6 @@ pub struct Kept {
     pub others: Vec<Known>,
     /// The copies of its books.
     pub copies: Vec<Copy>,
-    /// The first start is done.
-    pub welcomed: bool,
     /// How big the window was, and where.
     pub window: Option<Window>,
 }
@@ -184,7 +182,6 @@ impl Default for Kept {
             server: None,
             others: Vec::new(),
             copies: Vec::new(),
-            welcomed: false,
             window: None,
         }
     }

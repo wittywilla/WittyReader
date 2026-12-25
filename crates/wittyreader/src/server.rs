@@ -262,7 +262,15 @@ impl Library {
             Step::Out | Step::In(_) => return,
         };
         let round = self.far_ask();
-        let device = format!("WittyReader on {}", std::env::consts::OS);
+        let device = format!(
+            "WittyReader on {}",
+            match std::env::consts::OS {
+                "macos" => "a Mac",
+                "windows" => "Windows",
+                "linux" => "Linux",
+                other => other,
+            }
+        );
         let mut pairing = match known.pair(&device, std::env::consts::OS).await {
             Ok(p) => p,
             Err(e) if self.far_answers(round) => {

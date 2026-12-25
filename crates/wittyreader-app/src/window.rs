@@ -29,6 +29,7 @@ use wittyreader::{
     library::{self, Library, Shelf},
     notes,
     pages::{self, Seen},
+    reader::Refusal,
     server::Step,
     themes,
 };
@@ -75,7 +76,7 @@ pub struct Window {
     opening: Option<PathBuf>,
     chrome: Option<Chrome>,
     /// What the menu was made for.
-    framed: Option<(Seen, String, bool)>,
+    framed: Option<(Seen, String, bool, bool)>,
     theme: Arc<screens::Theme>,
     skin: Skin,
     /// What the theme was made for.
@@ -111,6 +112,16 @@ fn space(v: &Viewport) -> Space {
         letters: 0,
         ..Space::default()
     }
+}
+
+/// The room for a page that gets no wider than this: in the middle of what the menu leaves.
+fn centred(mut room: Space, widest: f32) -> Space {
+    let over = room.size.0 - room.insets.left - room.insets.right - widest * room.text_scale.max(1.0);
+    if over > 0.0 {
+        room.insets.left += over / 2.0;
+        room.insets.right += over / 2.0;
+    }
+    room
 }
 
 fn against(direction: Direction) -> Option<Direction> {
@@ -357,10 +368,26 @@ impl Window {
         if let (Some(work), Some(library)) = (&self.work, self.library.clone()) {
             self.opening = Some(file.clone());
             work.start(async move {
-                let opened = library.open(&file, &look).await.map(Box::new).map_err(|p| said(&p));
+                let opened = library.open(&file, &look).await.map(Box::new).map_err(|p| {
+                    log::warn!("{} can't be opened: {}", file.display(), said(&p));
+                    Refusal::of(&p, &file)
+                });
                 Done::Opened(file, opened)
             });
         }
+    }
+
+    /// A file can't be opened: a page says why, and has the ways on. It stays until the person leaves it.
+    fn refused(&mut self, file: &std::path::Path, what: Refusal, ask: &mut Ask) {
+        self.close_book(ask);
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let Refusal { title, why } = what;
+        let key = library::key(file);
+        if self.trail.is_empty() {
+            self.go(pages::LIBRARY, ask);
+        }
+        self.go(&pages::address(pages::PROBLEM, &[("file", &name), ("title", &title), ("why", &why), ("key", &key)]), ask);
+        ask.announce(format!("{title}. {why}"));
     }
 
     /// Closes the open book, and keeps where the person is.
@@ -435,8 +462,8 @@ impl Window {
         match op {
             "addFiles" => {
                 let endings = self.shelf.endings.clone();
-                let chosen = self.choose("Add to your library").add_filter("Books, PDFs and comics", &endings).pick_files();
-                self.add(chosen.unwrap_or_default(), false, ask);
+                let chosen = self.choose("Open a book, or add several").add_filter("Books, PDFs and comics", &endings).pick_files();
+                self.add(chosen.unwrap_or_default(), true, ask);
             }
             "addFolder" => {
                 let chosen = self.choose("Add a folder of books").pick_folders();
@@ -538,7 +565,11 @@ impl Window {
                 self.change(
                     |k| match name.as_str() {
                         "look" => k.look = value,
-                        "theme" => k.theme = value,
+                        "theme" => {
+                            // A theme that is chosen is worn, also when it is dark and the system is light.
+                            k.matches &= value.is_empty();
+                            k.theme = value;
+                        }
                         "matches" => k.matches = value == "true",
                         "letters" => style(&mut k.books.letters, value),
                         "margins" => style(&mut k.books.margins, value),
@@ -570,7 +601,7 @@ impl Window {
                 }
             }
             "serverFind" => {
-                let typed = given("value");
+                let typed = given("address");
                 if !typed.trim().is_empty() {
                     self.far(|l| async move { l.far_find(&typed).await });
                 }
@@ -619,11 +650,6 @@ impl Window {
             "serverDrop" => {
                 let id = item.to_owned();
                 work(self, Box::pin(async move { library.drop_copy(&id).map(|()| "The copy is deleted.".into()) }));
-            }
-            "start" => {
-                self.change(|k| k.welcomed = true, ask);
-                self.trail.clear();
-                self.go(pages::LIBRARY, ask);
             }
             "openNote" => {
                 let Some(book) = book else { return };
@@ -798,7 +824,7 @@ impl Window {
             }
             return true;
         }
-        let home = self.trail.first().is_none_or(|e| e.route.starts_with(pages::LIBRARY) || e.route == pages::WELCOME);
+        let home = self.trail.first().is_none_or(|e| e.route.starts_with(pages::LIBRARY));
         if !home {
             self.go(pages::LIBRARY, ask);
         }
@@ -812,7 +838,7 @@ impl Window {
             Asks::Say(words, bad) => self.say(words, bad, ask),
             Asks::Size(by) => {
                 self.change(|k| k.text_size = if by == 0.0 { 1.0 } else { (k.text_size * by).clamp(0.6, 2.5) }, ask);
-                let words = format!("The words are at {} %", (self.shelf.kept.text_size * 100.0).round());
+                let words = format!("The words are at {}%", (self.shelf.kept.text_size * 100.0).round());
                 ask.announce(words);
             }
             Asks::Speak(n, words, language) => {
@@ -882,7 +908,7 @@ impl Window {
                 self.shelf = Shelf { kept, far, voices, ..*shelf };
                 self.trail.iter_mut().for_each(Entry::stale);
                 if first {
-                    self.go(if self.shelf.kept.welcomed { pages::LIBRARY } else { pages::WELCOME }, ask);
+                    self.go(pages::LIBRARY, ask);
                     let waiting = std::mem::take(&mut self.waiting);
                     self.add(waiting, true, ask);
                 }
@@ -938,6 +964,11 @@ impl Window {
                 match opened {
                     Ok(opened) => {
                         self.close_book(ask);
+                        // Back from it leads to where the person was, not to what was wrong before.
+                        self.trail.retain(|e| !e.route.starts_with(pages::PROBLEM));
+                        if self.trail.is_empty() {
+                            self.go(pages::LIBRARY, ask);
+                        }
                         let key = library::key(&file);
                         let author = self.shelf.book(&key).map(|b| b.author.clone()).unwrap_or_default();
                         let Some(library) = self.library.clone() else { return };
@@ -955,7 +986,7 @@ impl Window {
                     }
                     Err(e) => {
                         self.mark = None;
-                        self.say(e, true, ask);
+                        self.refused(&file, e, ask);
                     }
                 }
                 if let Some(work) = &self.work {
@@ -1075,12 +1106,12 @@ impl Window {
 
     fn page_scene(&mut self, v: &Viewport, before: Option<&Scene>, text: &mut Text) -> Scene {
         let (all, seen) = (space(v), self.seen(v.size));
-        let framed = (seen.clone(), self.shelf.kept.look.clone(), self.shelf.kept.server.is_some());
+        let framed = (seen.clone(), self.shelf.kept.look.clone(), self.shelf.kept.server.is_some(), pages::is_new(&self.shelf));
         if self.framed.as_ref() != Some(&framed) {
             let menu = pages::menu(&self.shelf, &seen);
             let name = ServerName::plain("WittyReader");
             self.chrome = match self.chrome.take() {
-                Some(old) if self.framed.as_ref().is_some_and(|(_, look, _)| *look == framed.1) => old.renewed(menu, name, text),
+                Some(old) if self.framed.as_ref().is_some_and(|(_, look, ..)| *look == framed.1) => old.renewed(menu, name, text),
                 _ => Chrome::new(menu, name, &all, &self.theme, text),
             };
             self.framed = Some(framed);
@@ -1112,6 +1143,7 @@ impl Window {
                 (Some(document), Some(page)) => page.replace(document, text),
                 (Some(document), none) => {
                     let room = self.chrome.as_ref().map_or_else(|| all.clone(), |c| c.page_space(&document));
+                    let room = centred(room, pages::widest(&self.shelf, &e.route));
                     *none = Some(Box::new(Page::new(document, room, &self.theme, text)));
                 }
                 (None, page) => *page = None,
@@ -1129,6 +1161,7 @@ impl Window {
         };
         page.set_theme(&self.theme, text);
         let room = self.chrome.as_ref().map_or_else(|| all.clone(), |c| c.page_space(page.document()));
+        let room = centred(room, pages::widest(&self.shelf, &e.route));
         let mut scene = page.scene(&room, before, text);
         // Lists that are nearly seen to their end go on. Filling one may show the end of the next.
         for _ in 0..4 {
@@ -1192,7 +1225,11 @@ impl App for Window {
             parts::message(v.size, text, &self.skin, letters, "WittyReader can't start", problem)
         } else if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
             let mut around = Around { viewport: v, look: &look, theme: &self.theme, skin: &self.skin, work, art: &mut self.art };
-            let scene = book.scene(&mut around, before, text);
+            let mut scene = book.scene(&mut around, before, text);
+            // The page says itself that it has focus: a ring around the whole window would only be in the way.
+            if self.focused.is_none_or(|id| id == Reading::page() || scene.node(id).is_none()) {
+                scene.ring = None;
+            }
             if matches!(book.wants(work, &look), Asks::Second) {
                 self.second_copy();
             }
@@ -1252,9 +1289,10 @@ impl App for Window {
     }
 
     fn focused(&mut self, scene: &Scene, id: NodeId) -> bool {
-        self.focused = Some(id);
+        let before = self.focused.replace(id);
         if self.reading.is_some() {
-            return false;
+            // The ring is drawn around everything but the page.
+            return (before == Some(Reading::page())) != (id == Reading::page());
         }
         let stop = self.chrome.as_ref().and_then(|c| c.stop_of(id));
         if stop.is_none()
@@ -1443,7 +1481,7 @@ impl App for Window {
             || self.trail.len() > 1
             || self.page().is_some_and(Page::is_asking)
             || self.chrome.as_ref().is_some_and(Chrome::list_open)
-            || self.trail.first().is_some_and(|e| !e.route.starts_with(pages::LIBRARY) && e.route != pages::WELCOME)
+            || self.trail.first().is_some_and(|e| !e.route.starts_with(pages::LIBRARY))
     }
 
     fn wake(&mut self, ask: &mut Ask) {

@@ -25,6 +25,10 @@ struct Seen {
     text: Text,
     out: PathBuf,
     comfort: witty_shell::Comfort,
+    /// Where the app last asked focus to go.
+    focus: Option<witty_scene::NodeId>,
+    /// What can't be reached with the arrows alone, or has no name for a screen reader.
+    lost: Vec<String>,
 }
 
 fn viewport(size: (f32, f32), tv: bool) -> Viewport {
@@ -81,7 +85,13 @@ impl Seen {
     fn draw(&mut self, name: &str, sizes: &[(&str, f32, f32, bool)]) {
         for &(size, w, h, tv) in sizes {
             let scene = self.scene((w, h), tv);
-            let marks = witty_paint::Marks { focused: scene.default_focus, ..Default::default() };
+            let focused = self.focus.filter(|id| scene.node(*id).is_some()).or(scene.default_focus);
+            if let Some(id) = focused {
+                self.app.focused(&scene, id);
+            }
+            let scene = self.scene((w, h), tv);
+            self.walk(&format!("{name}-{size}"), &scene, focused);
+            let marks = witty_paint::Marks { focused, ..Default::default() };
             let (pictures, _) = self.app.sources();
             let drawn = witty_paint::render(&scene, 1.0, marks, &mut self.text, pictures, None, &Default::default());
             let bytes: Vec<u8> = drawn.data().iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
@@ -90,19 +100,53 @@ impl Seen {
         }
     }
 
+    /// Goes everywhere the arrows of a keyboard, a remote or a controller lead to, and notes what they never reach.
+    fn walk(&mut self, name: &str, scene: &witty_scene::Scene, from: Option<witty_scene::NodeId>) {
+        let stops: Vec<_> = scene.nodes.iter().filter(|n| n.focus.is_some()).collect();
+        let Some(from) = from else {
+            if !stops.is_empty() {
+                self.lost.push(format!("{name}: focus starts nowhere"));
+            }
+            return;
+        };
+        let (mut reached, mut todo) = (HashSet::from([from]), vec![from]);
+        while let Some(at) = todo.pop() {
+            for way in [Direction::Up, Direction::Down, Direction::Left, Direction::Right] {
+                if self.app.keeps(scene, at, way) {
+                    continue;
+                }
+                let to = self.app.next(scene, at, way).or_else(|| witty_scene::step(scene, Some(at), way));
+                todo.extend(to.filter(|to| reached.insert(*to)));
+            }
+        }
+        for stop in stops {
+            let said = stop.access.as_ref().map_or("", |a| a.label.trim());
+            if said.is_empty() {
+                self.lost.push(format!("{name}: something at {:?} has no name", stop.rect));
+            }
+            if !reached.contains(&stop.id) {
+                self.lost.push(format!("{name}: the arrows don't reach \"{said}\""));
+            }
+        }
+    }
+
     fn go(&mut self, to: &str) {
         self.app.go(to, &mut Ask::default());
+        self.focus = None;
         self.pump(8);
     }
 
     fn open(&mut self, file: &std::path::Path) {
         self.app.open(file.to_owned());
+        self.focus = None;
         self.until("the book opens", |a| a.reading.is_some() && a.opening.is_none());
         self.scene((1280.0, 800.0), false);
     }
 
     fn press(&mut self, part: &str) {
-        self.app.act(Action::Control { node: parts::READ.into(), part: part.into() }, &mut Ask::default());
+        let mut ask = Ask::default();
+        self.app.act(Action::Control { node: parts::READ.into(), part: part.into() }, &mut ask);
+        self.focus = ask.focusing();
         self.pump(6);
         self.scene((1280.0, 800.0), false);
     }
@@ -155,10 +199,9 @@ fn screens() {
         .collect();
 
     let app = Window::new(PathBuf::from(modules), data, Waker::new(|| {}));
-    let mut s = Seen { app, text: Text::default(), out: out.into(), comfort: Default::default() };
+    let mut s = Seen { app, text: Text::default(), out: out.into(), comfort: Default::default(), focus: None, lost: Vec::new() };
     s.until("the app starts", |a| a.library.is_some() && !a.trail.is_empty());
     s.picture("welcome", &[]);
-    s.app.change(|k| k.welcomed = true, &mut Ask::default());
     // A module that starts on a busy machine can be too late for the first time.
     for _ in 0..3 {
         s.app.add(files.clone(), false, &mut Ask::default());
@@ -328,9 +371,8 @@ fn books() {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
 
     let app = Window::new(PathBuf::from(modules), data.clone(), Waker::new(|| {}));
-    let mut s = Seen { app, text: Text::default(), out: out.into(), comfort: Default::default() };
+    let mut s = Seen { app, text: Text::default(), out: out.into(), comfort: Default::default(), focus: None, lost: Vec::new() };
     s.until("the app starts", |a| a.library.is_some() && !a.trail.is_empty());
-    s.app.change(|k| k.welcomed = true, &mut Ask::default());
     s.app.add(files.clone(), false, &mut Ask::default());
     s.until("the books are in", |a| a.shelf.books.len() == files.len());
     s.go(pages::LIBRARY);
@@ -425,7 +467,7 @@ fn tour() {
     files.sort();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
     let app = Window::new(PathBuf::from(modules), data, Waker::new(|| {}));
-    let mut s = Seen { app, text: Text::default(), out: out.into(), comfort: Default::default() };
+    let mut s = Seen { app, text: Text::default(), out: out.into(), comfort: Default::default(), focus: None, lost: Vec::new() };
     s.draw("00-opening", &TOUR[1..2]);
     s.until("the app starts", |a| a.library.is_some() && !a.trail.is_empty());
     s.app.toast = None;
@@ -434,20 +476,17 @@ fn tour() {
         [("dark", "", 1.0, &TOUR), ("light", "light", 1.0, &TOUR), ("large", "", 2.0, &TOUR[..2])];
     let wear = |s: &mut Seen, theme: &str, scale: f32| {
         s.comfort.text_scale = scale;
-        s.app.change(|k| k.theme = theme.into(), &mut Ask::default());
+        s.app.change(|k| (k.theme, k.matches) = (theme.into(), theme.is_empty()), &mut Ask::default());
     };
     for (look, theme, scale, sizes) in looks {
         wear(&mut s, theme, scale);
         s.app.trail.clear();
-        s.go(pages::WELCOME);
-        s.draw(&format!("{look}-01-welcome"), sizes);
         s.go(pages::LIBRARY);
-        s.draw(&format!("{look}-02-empty"), sizes);
+        s.draw(&format!("{look}-01-start"), sizes);
         s.go(pages::NOTES);
         s.draw(&format!("{look}-03-no-notes"), &sizes[..2]);
     }
 
-    s.app.change(|k| k.welcomed = true, &mut Ask::default());
     s.app.add(vec![shelf.clone()], false, &mut Ask::default());
     s.until("the books are in", |a| a.shelf.books.len() == files.len());
     s.go(pages::LIBRARY);
@@ -513,11 +552,13 @@ fn tour() {
         ] {
             s.go(pages::SERVER);
             let books = if matches!(step, Step::In(_)) { theirs.clone() } else { Vec::new() };
-            s.app.shelf.far = Far { step, books, ..Far::default() };
+            s.app.shelf.far = Far::default();
+            (s.app.shelf.far.step, s.app.shelf.far.books) = (step, books);
             s.app.trail.iter_mut().for_each(Entry::stale);
             s.draw(&named(n), if n == "30-server" { sizes } else { &sizes[..2] });
         }
-        s.app.shelf.far = Far { problem: "Nothing answers at that address. Is the server on, and is this device on the same network?".into(), ..Far::default() };
+        s.app.shelf.far.step = Step::Out;
+        s.app.shelf.far.problem = "Nothing answers at that address. Is the server on, and is this device on the same network?".into();
         s.app.trail.iter_mut().for_each(Entry::stale);
         s.draw(&named("35-server-away"), &sizes[..2]);
         s.app.shelf.far = Far::default();
@@ -558,4 +599,6 @@ fn tour() {
         }
     }
     drop(std::fs::remove_dir_all(work));
+    s.lost.dedup();
+    assert!(s.lost.is_empty(), "not everything can be reached or has a name:\n{}", s.lost.join("\n"));
 }
