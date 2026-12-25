@@ -4,7 +4,7 @@
 #   <output>/modules/<id>/       each reader, built for this system, with its credits
 #   <output>/credits/            what the app itself is made with, and the licences
 #   <output>/dictionaries/       the English dictionary, with its notice
-# It needs Rust, Node.js 26, git and unzip, and nothing on the computer the app is for. packaging/modules.txt says which readers.
+# It needs Rust, Node.js 26, git, unzip and, on Linux, musl-tools, and nothing on the computer the app is for. packaging/modules.txt says which readers.
 # MODULES=<folder> takes their code from there (a folder WittyPDF and so on) instead of fetching it.
 set -euo pipefail
 mkdir -p "$1"
@@ -30,6 +30,8 @@ if [ -z "${WITTY:-}" ]; then
 	cargo install --locked --git "$from" --rev "$sdk" --root "$work/tools" witty-cli
 	WITTY="$work/tools/bin/witty$exe"
 fi
+# On Linux the readers' programs are static, so they run on every Linux.
+[ "$(uname -s)" != Linux ] || rustup target add "$(uname -m)-unknown-linux-musl"
 while read -r id url commit; do
 	case $id in ''|'#'*) continue ;; esac
 	name=${url##*/}
@@ -49,7 +51,7 @@ while read -r id url commit; do
 	mkdir -p "$out/modules/$id"
 	unzip -q "$work/packages/$id"-*.wmod -d "$out/modules/$id"
 	chmod +x "$out/modules/$id"/bin/*/*
-done < packaging/modules.txt
+done < <(tr -d '\r' < packaging/modules.txt) # git on Windows may give the list Windows line ends
 cp LICENSE NOTICE "$out/"
 sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1 > "$out/version"
 echo "$out"
