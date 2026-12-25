@@ -25,13 +25,19 @@ const PAPERS: [(&str, &str, Paper); 5] = [
     ("night", "Night", Paper::Night),
     ("black", "Black", Paper::Black),
 ];
-const LETTERS: [(&str, &str); 5] = [("serif", "Serif"), ("plain", "Plain"), ("narrow", "Narrow"), ("even", "Even"), ("own", "Book's own")];
+const LETTERS: [(&str, &str); 5] =
+    [("serif", "Serif"), ("plain", "Plain"), ("narrow", "Narrow"), ("even", "Typewriter"), ("own", "Book's own")];
 /// How much a step of the light is.
 const STEP: f32 = 0.1;
 
 impl Reading {
     pub(super) fn paper_name(&self) -> &'static str {
         PAPERS.iter().find(|(.., p)| *p == self.light.paper).map_or("theme", |(n, ..)| n)
+    }
+
+    /// The name of the layout that was chosen.
+    pub(super) fn layout_name(&self) -> &'static str {
+        LAYOUTS.iter().find(|(.., l)| *l == self.how.layout).map_or("auto", |(n, ..)| n)
     }
 
     /// The colour of the page where no page is.
@@ -85,12 +91,12 @@ impl Reading {
             for (part, label, on) in all {
                 let wide = d.wide(label);
                 if x + wide > edge + width && x > edge {
-                    (x, *at) = (edge, *at + size * 2.6);
+                    (x, *at) = (edge, *at + size * 3.3);
                 }
-                d.button(&part, name, Rect::new(x, *at, wide, size * 2.3), label, Looks { on: Some(on), ..Looks::default() });
+                d.button(&part, name, Rect::new(x, *at, wide, size * 2.9), label, Looks { on: Some(on), ..Looks::default() });
                 x += wide + size * 0.4;
             }
-            *at += size * 3.1;
+            *at += size * 3.8;
         };
         let pictures = self.pictures();
         // A narrow window of words has no room for two pages beside each other.
@@ -105,9 +111,9 @@ impl Reading {
             group(d, &mut at, "Read", sides);
         }
         let papers = PAPERS.iter().map(|(n, l, v)| (format!("paper/{n}"), *l, self.light.paper == *v)).collect();
-        group(d, &mut at, "Page colours", papers);
+        group(d, &mut at, "Page colors", papers);
         if !pictures {
-            let now = serde_json::to_value(self.letters).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+            let now = serde_json::to_value(self.letters.letters).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
             // The book's own are there to choose where it brings some. Another book is set as a printed one then.
             let own = self.book.own_letters();
             let offered = LETTERS.iter().filter(|(n, _)| own || *n != "own");
@@ -117,13 +123,15 @@ impl Reading {
         }
         for (name, part, value) in [("Brightness", "bright", self.light.brightness), ("Warmth", "warm", self.light.warmth)] {
             let style = d.theme.strong(size * 0.9, d.theme.text_secondary);
-            let words = format!("{name}: {} %", (value * 100.0).round() as i32);
+            let words = format!("{name}: {}%", (value * 100.0).round() as i32);
             at += d.words(&format!("choice/{part}"), Rect::new(edge, at, width, 0.0), &words, style, Role::Status) + size * 0.3;
             let less = d.wide("Less");
-            d.button(&format!("{part}/less"), part, Rect::new(edge, at, less, size * 2.3), "Less", Looks::default());
+            d.button(&format!("{part}/less"), part, Rect::new(edge, at, less, size * 2.9), "Less", Looks::default());
+            d.called(&format!("{part}/less"), &format!("Less {}", name.to_lowercase()));
             let more = d.wide("More");
-            d.button(&format!("{part}/more"), part, Rect::new(edge + less + size * 0.4, at, more, size * 2.3), "More", Looks::default());
-            at += size * 3.1;
+            d.button(&format!("{part}/more"), part, Rect::new(edge + less + size * 0.4, at, more, size * 2.9), "More", Looks::default());
+            d.called(&format!("{part}/more"), &format!("More {}", name.to_lowercase()));
+            at += size * 3.8;
         }
         d.ends(at + edge);
     }

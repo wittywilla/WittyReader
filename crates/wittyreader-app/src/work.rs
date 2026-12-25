@@ -21,7 +21,7 @@ use wittyreader::{
     dictionary,
     library::{Added, Library, Shelf, picture},
     pages,
-    reader::Opened,
+    reader::{Opened, Refusal},
 };
 
 /// How long after something changed the library is looked at again: files are often found many at a time.
@@ -39,7 +39,7 @@ pub enum Done {
     /// Files and folders were added. The file is to be opened.
     Added(Added, Option<PathBuf>),
     /// A book is open, or can't be.
-    Opened(PathBuf, Result<Box<Opened>, String>),
+    Opened(PathBuf, Result<Box<Opened>, Refusal>),
     /// A page of a module is there, for the entry of the trail with this number.
     Place(u64, Result<Place, String>),
     /// What a page of a module answered.
@@ -97,7 +97,12 @@ fn paper(name: &str) -> Option<([u8; 3], [u8; 3])> {
 
 /// A problem in plain words.
 pub fn said(p: &Problem) -> String {
-    if p.detail.is_empty() { p.title.clone() } else { format!("{}. {}", p.title.trim_end_matches('.'), p.detail) }
+    // That one part of the app answered another with a number helps nobody.
+    if p.detail.is_empty() || p.detail.contains("the module answered") {
+        p.title.clone()
+    } else {
+        format!("{}. {}", p.title.trim_end_matches('.'), p.detail)
+    }
 }
 
 impl Work {

@@ -124,6 +124,8 @@ pub struct Kept {
     pub theme: String,
     /// Light when the system is, whatever the theme.
     pub matches: bool,
+    /// The screen is a TV, looked at from across the room.
+    pub tv: bool,
     /// How large the words of a book are. 1 is usual.
     pub text_size: f32,
     /// The letters, margins and lines of books, whichever module reads them.
@@ -146,8 +148,6 @@ pub struct Kept {
     pub others: Vec<Known>,
     /// The copies of its books.
     pub copies: Vec<Copy>,
-    /// The first start is done.
-    pub welcomed: bool,
     /// How big the window was, and where.
     pub window: Option<Window>,
 }
@@ -173,6 +173,7 @@ impl Default for Kept {
             look: "lumen".into(),
             theme: String::new(),
             matches: true,
+            tv: false,
             text_size: 1.0,
             books: BookStyle::default(),
             voice: Voice::default(),
@@ -184,7 +185,6 @@ impl Default for Kept {
             server: None,
             others: Vec::new(),
             copies: Vec::new(),
-            welcomed: false,
             window: None,
         }
     }

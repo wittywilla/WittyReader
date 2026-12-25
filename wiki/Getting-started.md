@@ -1,7 +1,7 @@
 # Getting started
 
 1. [Install WittyReader](Installing-and-removing) and open it.
-2. Choose a **Look** (how pages and menus are made) and a **Theme** (the colours), then **Start**. You can change both in **Settings**.
+2. Choose a **Look** (how pages and menus are made) and a **Theme** (the colors), then **Start**. You can change both in **Settings**.
 3. Add something to read:
    - **Add files** or **Ctrl+O** (Command+O on a Mac) for single files.
    - **Add a folder** for all of its books, and those you put there later.

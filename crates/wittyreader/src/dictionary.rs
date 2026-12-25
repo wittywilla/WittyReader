@@ -331,7 +331,7 @@ impl Dictionaries {
 pub fn write(mut head: Head, words: Vec<Word>, to: &Path) -> Result<(), String> {
     head.format = FORMAT;
     if [&head.language, &head.name, &head.license, &head.source, &head.notice].iter().any(|s| s.trim().is_empty()) {
-        return Err("A dictionary says its language, name, licence, source and notice.".into());
+        return Err("A dictionary says its language, name, license, source and notice.".into());
     }
     let mut all: BTreeMap<String, Record> = BTreeMap::new();
     for mut w in words {

@@ -11,7 +11,7 @@
 | Mark the page | **Bookmark** or Ctrl+D |
 | Larger and smaller | **A+** and **A−**, Ctrl with + and −, or two fingers on PDFs and comics |
 
-**In books**, drag over words to choose them. Then pick a colour, **Add a note**, or copy them, with or without their source. Press a highlight to change it or delete it.
+**In books**, drag over words to choose them. Then pick a color, **Add a note**, or copy them, with or without their source. Press a highlight to change it or delete it.
 
 ## How it is shown
 
@@ -20,7 +20,7 @@
 - **Pages:** one page, two beside each other in a wide window, or scrolling. *Automatic* shows two when there is room.
 - **Fit** (PDFs and comics): the whole page, its width or its height.
 - **Read** (PDFs and comics): as the book says, left to right or right to left.
-- **Page colours:** like the app, white, sepia, night or black. A comic's own art is left as it was made.
+- **Page colors:** like the app, white, sepia, night or black. A comic's own art is left as it was made.
 - **Brightness** and **warmth** of the page.
 - **Letters** of books.
 
@@ -28,7 +28,7 @@ The pages, the fit and the side are kept for each book. A press on a footnote's 
 
 The foot of the page says where you are and, once the app has seen how fast you read, how long is left.
 
-**In books and PDFs**, **Draw** gives you a pen, a pencil, a highlighter and an eraser, in six colours and three widths. A pen that feels pressure draws thicker when you press harder. **Done** puts the pen down.
+**In books and PDFs**, **Draw** gives you a pen, a pencil, a highlighter and an eraser, in six colors and three widths. A pen that feels pressure draws thicker when you press harder. **Done** puts the pen down.
 
 **Notes** lists everything in this book: press one to go to it. **Undo** and **Redo** (Ctrl+Z and Ctrl+Y) take back and repeat bookmarks, highlights, notes and drawings, as long as the book is open.
 

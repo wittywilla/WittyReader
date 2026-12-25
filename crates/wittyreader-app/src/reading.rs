@@ -30,11 +30,11 @@ use witty_app::BookStyle;
 use witty_app::{Book, Hit, Look, Mark, Sentence, Stroke, Tool, Turn};
 use witty_page::Measure;
 use witty_paint::Text;
-use witty_scene::{Access, Direction, Fill, NodeId, Paint, Range, Rect, Rgba, Role, Scene, TextStyle};
+use witty_scene::{Access, Direction, Fill, NodeId, Paint, Range, Rect, Rgba, Role, Scene, TextStyle, When, spatial};
 use witty_screens::PropsExt;
 use witty_shell::{Ask, Event, Key, NamedKey, Viewport};
 use wittyreader::{
-    arrange::Arranged,
+    arrange::{self, Arranged},
     choices::{self, How as Reads, Layout, Light, Pace},
     dictionary::Found,
     kept::Kept,
@@ -53,6 +53,8 @@ const NEAR: f32 = 6.0;
 const STILL: f32 = 6.0;
 /// The most a page of pictures is enlarged.
 const CLOSEST: f32 = 6.0;
+/// The widest two pages of words get beside each other, in points at the usual size of text.
+const SPREAD: f32 = 1500.0;
 /// The most rows of a panel.
 const ROWS: usize = 1500;
 /// The most letters of a note.
@@ -173,6 +175,15 @@ pub struct Reading {
     module: usize,
     book: Book,
     bars: bool,
+    /// The screen is a TV, or a remote is in hand: the bars are gone to, and are away while the page is read.
+    afar: bool,
+    tv: bool,
+    /// How the book is read with a remote is still to be said: until the first page is turned or the bars are used.
+    hint: bool,
+    /// What takes focus in the bar at the top.
+    above: Vec<NodeId>,
+    /// Focus is in something around the page.
+    away: bool,
     panel: Panel,
     hand: Option<Hand>,
     ink: usize,
@@ -190,6 +201,13 @@ pub struct Reading {
     hits: Option<(String, Vec<Hit>)>,
     /// Where the page is in the window.
     area: Rect,
+    /// The room a press on the page may be in: the page, and what is empty beside it.
+    room: Rect,
+    /// The open panel lies over the page: there is no room for both.
+    covers: bool,
+    /// What takes focus in the row of buttons that lies over the page, and in the panel.
+    strip: Vec<NodeId>,
+    beside: Vec<NodeId>,
     zoom: f32,
     pan: (f32, f32),
     /// How high the window was when the pages were last laid out.
@@ -289,6 +307,12 @@ fn place(c: f64, of: usize, pictures: bool) -> String {
     if pictures { format!("page {n}") } else { format!("part {n}") }
 }
 
+/// Words with a large letter first, as a line of their own begins.
+fn begun(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
 impl Reading {
     /// A book that was just opened.
     pub fn new(file: PathBuf, author: String, opened: Opened, library: &Library, kept: &Kept, print: String) -> Self {
@@ -309,6 +333,11 @@ impl Reading {
             page: at as usize,
             book: opened.book,
             bars: true,
+            afar: false,
+            tv: false,
+            hint: false,
+            above: Vec::new(),
+            away: false,
             panel: Panel::None,
             hand: None,
             ink: 0,
@@ -322,6 +351,10 @@ impl Reading {
             looking: false,
             hits: None,
             area: Rect::default(),
+            room: Rect::default(),
+            covers: false,
+            strip: Vec::new(),
+            beside: Vec::new(),
             zoom: 1.0,
             pan: (0.0, 0.0),
             high: 0.0,
@@ -375,9 +408,14 @@ impl Reading {
     fn legend(&self) -> Option<&'static str> {
         use witty_shell::Hand;
         match self.held {
+            _ if self.tv && self.bars => Some("Left and right go along the menu · Back returns to the page"),
+            _ if self.afar && self.flows() == Layout::Scroll && !self.pictures() => {
+                Some("Up and down move the page · OK opens the menu · Back closes the book")
+            }
+            _ if self.afar => Some("Left and right turn the page · OK or up opens the menu · Back closes the book"),
             Hand::Pointer => None,
             Hand::Keyboard => Some("Space next · Page Up back · Ctrl+F search · Ctrl+K display · Ctrl+D bookmark · Esc close"),
-            Hand::Remote => Some("Left and right turn the page · OK next page · Up and down reach the buttons · Back closes"),
+            Hand::Remote => None,
             Hand::Pad(_) => Some("Shoulder buttons turn the page · triggers size · Options display · Menu hides the bars · Back closes"),
         }
     }
@@ -436,7 +474,7 @@ impl Reading {
         let after: usize = self.counted.iter().skip(chapter + 1).sum();
         let part = choices::left(here / self.pace.letters);
         let all = choices::left((here + after as f32) / self.pace.letters);
-        Some(format!("about {part} left in this part, {all} in the book"))
+        Some(format!("about {part} left in this chapter, {all} in the book"))
     }
 
     /// The letters of the chapters were counted.
@@ -465,7 +503,8 @@ impl Reading {
         (self.page, self.word_places())
     }
 
-    fn page() -> NodeId {
+    /// The page itself, as a thing that has focus.
+    pub fn page() -> NodeId {
         id("page")
     }
 
@@ -473,6 +512,8 @@ impl Reading {
 
     fn turn(&mut self, to: Turn, work: &Work, look: &Look) -> Asks {
         self.unselect();
+        self.bars &= !self.afar || self.away;
+        self.hint = false;
         if self.turning {
             self.then = Some(to);
             return Asks::Nothing;
@@ -776,6 +817,32 @@ impl Reading {
         format!("Part {n} of {of}, page {} of {sheets}", sheet + 1)
     }
 
+    /// Which entry of the contents a place of the book is in: the last one that isn't after it.
+    fn entry_at(&self, at: f64) -> Option<usize> {
+        let at = at as usize;
+        let contents = self.book.contents();
+        let of = |to: &str| {
+            if self.pictures() {
+                return to.parse().ok();
+            }
+            let path = to.split('#').next().unwrap_or_default();
+            self.spine.iter().position(|s| s == path)
+        };
+        let before = contents.iter().enumerate().filter_map(|(n, c)| of(&c.to).filter(|p| *p <= at).map(|p| (p, n)));
+        // Of several in one chapter the first is named: which of them the page is under isn't known.
+        before.max_by_key(|(p, n)| (*p, std::cmp::Reverse(*n))).map(|(_, n)| n)
+    }
+
+    /// What the chapter a place is in is called, or which part or page it is.
+    fn called_place(&self, at: f64) -> String {
+        let plain = begun(&place(at, self.book.len(), self.pictures()));
+        match self.entry_at(at).and_then(|n| self.book.contents().get(n)).map(|c| c.title.trim()).filter(|t| !t.is_empty()) {
+            Some(title) if self.pictures() => format!("{title}, {}", place(at, self.book.len(), true)),
+            Some(title) => title.to_owned(),
+            None => plain,
+        }
+    }
+
     fn cites(&self, quote: &str, at: f64) -> String {
         notes::citation(quote, self.book.title(), &self.author, &place(at, self.book.len(), self.pictures()))
     }
@@ -903,12 +970,33 @@ impl Reading {
         let (v, size) = (a.viewport, 14.0 * a.viewport.comfort.text_scale);
         let (w, h) = v.size;
         let i = v.insets;
+        if v.tv != self.tv {
+            // On a TV a book opens as it is read, with a line that says how, and nothing over its first words.
+            self.bars = !v.tv || self.panel != Panel::None;
+            self.hint = v.tv;
+        }
+        (self.tv, self.afar) = (v.tv, v.tv || self.held == witty_shell::Hand::Remote);
         let hints = self.legend().filter(|_| self.bars);
-        let (top, foot) = (size * 3.6, if hints.is_some() { size * 4.8 } else { size * 2.8 });
+        let (top, foot) = (size * 3.8, if hints.is_some() { size * 4.8 } else { size * 2.8 });
+        let small = if v.tv { 0.9 } else { 0.8 };
         let whole = Rect::new(i.left, i.top, w - i.left - i.right, h - i.top - i.bottom);
+        // A panel stands beside the page where there is room for both, and over it where there isn't.
+        let panel = if self.panel == Panel::None { 0.0 } else { (size * 27.0).min(whole.w) };
+        self.covers = panel > 0.0 && (v.tv || whole.w - panel < size * 34.0);
+        let panel = if self.covers && whole.w - panel < size * 12.0 { whole.w } else { panel };
         let framed = Rect::new(whole.x, whole.y + top, whole.w, (whole.h - top - foot).max(1.0));
+        let between = Rect { w: if self.covers { framed.w } else { framed.w - panel }, ..framed };
+        // On a TV the page has all of the screen, and the bars lie over it while they are used.
+        let free = if v.tv { whole } else { between };
+        let edge = if v.tv { Rect::new(0.0, 0.0, w, h) } else { whole };
         // Words stay where they are as the bars go; a picture takes the room.
-        self.area = if self.bars || !self.pictures() { framed } else { whole };
+        self.room = if self.bars || !self.pictures() { free } else { whole };
+        self.area = self.room;
+        if !self.pictures() && arrange::chosen(self.how.layout, free.w, free.h) == Layout::Two {
+            // Two pages of a very wide window lie beside each other in its middle, as in a book.
+            let w = free.w.min((SPREAD * a.look.text_scale.max(1.0)).round());
+            self.area = Rect { x: free.x + ((free.w - w) / 2.0).round(), w, ..free };
+        }
         self.handle(a, text);
 
         let mut scene = Scene::new(self.book.title(), v.size, &a.skin.window);
@@ -937,49 +1025,85 @@ impl Reading {
             }
         }
 
+        let stops_from = |d: &Draw<'_>, from: usize| -> Vec<NodeId> {
+            d.scene.nodes[from..].iter().filter(|n| n.focus.is_some()).map(|n| n.id).collect()
+        };
         let title = self.book.title().to_owned();
         let mut d = Draw::new(&mut scene, text, a.skin, size);
         // The page itself is held: a tap turns it, and a line is drawn or words are chosen on it.
         let focus = d.focus("");
-        let node = d.scene.push(&format!("{READ}/page"), self.area, None, Paint::None);
-        (node.focus, node.action) = (Some(focus), Some(press("next")));
+        let node = d.scene.push(&format!("{READ}/page"), self.room, None, Paint::None);
+        // Under a panel that covers it, it can't be gone to.
+        (node.focus, node.action) = (Some(focus).filter(|_| !self.covers), Some(press("next")));
         node.access = Some(Access::new(Role::Main, format!("{}. {}. Return turns the page.", title, self.told())));
+        // The page has focus while it is read. A ring around all of the window would only be in the way, so a
+        // short line at its head says so.
+        // With nothing else to go to, there is nothing to tell apart.
+        if self.bars || !self.tv {
+            let y = if self.tv { framed.y } else { self.room.y };
+            let sign = Rect::new(self.room.x + self.room.w / 2.0 - size * 2.0, y + 5.0, size * 4.0, 3.0);
+            let paint = Paint::Box { fill: Fill::Solid(d.theme.accent_text), radius: 1.5, border: None };
+            d.scene.push(&format!("{READ}/page/focus"), sign, None, paint).when = When::Focused(Self::page());
+        }
         self.links.clear();
         for (n, (rect, action, words)) in stops.into_iter().filter(|(r, ..)| r.intersect(&self.area).h > 1.0).enumerate() {
             let focus = d.focus("");
             let node = d.scene.push(&format!("{READ}/link/{n}"), rect, None, Paint::None);
-            if self.hand.is_none() {
+            if self.hand.is_none() && !self.covers {
                 (node.focus, node.action) = (Some(focus), Some(press(format!("link/{n}"))));
             }
             node.access = Some(Access::new(Role::Link, words.clone()));
             self.links.push((action, words));
         }
+        let from = d.scene.nodes.len();
         if self.bars {
-            self.top(&mut d, Rect::new(whole.x, whole.y, whole.w, top));
+            let r = Rect::new(whole.x, whole.y, whole.w, top);
+            d.surface("top", Rect::new(edge.x, edge.y, edge.w, r.bottom() - edge.y), 0.0);
+            self.top(&mut d, r);
+        }
+        self.above = stops_from(&d, from);
+        if self.bars {
             let under = if hints.is_some() { size * 2.0 } else { 0.0 };
+            let y = whole.bottom() - foot;
+            d.surface("foot", Rect::new(edge.x, y, edge.w, edge.bottom() - y), 0.0);
             self.foot(&mut d, Rect::new(whole.x, whole.bottom() - foot, whole.w, foot - under));
             if let Some(words) = hints {
                 let line = Rect::new(whole.x, whole.bottom() - under, whole.w, under);
-                d.surface("legend", line, 0.0);
-                let style = TextStyle::new(size * 0.8, d.theme.text_secondary).lines(2).centered();
+                if !self.tv {
+                    d.surface("legend", line, 0.0);
+                }
+                let style = TextStyle::new(size * small, d.theme.text_secondary).lines(2).centered();
                 let inner = Rect::new(line.x + size, line.y, line.w - size * 2.0, line.h);
                 let high = d.measure(words, &style, inner.w).1.min(line.h);
                 d.words("legend/words", Rect::new(inner.x, inner.y + (inner.h - high) / 2.0, inner.w, high), words, style, Role::Status);
             }
         }
+        if let Some(words) = self.legend().filter(|_| self.hint && !self.bars) {
+            // In the margin under the page, where no book has words.
+            let style = TextStyle::new(size * small, d.theme.text_secondary).lines(1).centered();
+            let (wide, high) = d.measure(words, &style, whole.w - size * 2.0);
+            let (wide, tall) = (wide + size * 2.0, high + size * 0.7);
+            let r = Rect::new(whole.x + (whole.w - wide) / 2.0, whole.bottom() - tall, wide, tall);
+            d.surface("hint", r, tall / 2.0);
+            d.words("hint/words", Rect::new(r.x + size, r.y + size * 0.35, wide - size * 2.0 + 2.0, high), words, style, Role::Status);
+        }
+        let from = d.scene.nodes.len();
         if self.hand.is_some() {
-            self.tools(&mut d, framed);
+            self.tools(&mut d, between);
         } else if self.selected().is_some() && !matches!(self.panel, Panel::Note(_)) {
-            self.chosen(&mut d, framed);
+            self.chosen(&mut d, between);
         } else if self.aloud.is_some() {
-            self.heard(&mut d, framed);
+            self.heard(&mut d, between);
         }
+        self.strip = stops_from(&d, from);
+        let from = d.scene.nodes.len();
         if self.panel != Panel::None {
-            let wide = (size * 27.0).min(whole.w);
-            self.beside(&mut d, Rect::new(whole.right() - wide, framed.y, wide, framed.h), before);
+            self.beside(&mut d, Rect::new(whole.right() - panel, framed.y, panel, framed.h), before);
         }
+        self.beside = stops_from(&d, from);
         scene.id = NodeId::of(READ);
-        scene.default_focus = Some(Self::page());
+        scene.far = v.tv;
+        scene.default_focus = if self.covers { self.beside.first().copied() } else { Some(Self::page()) };
         scene
     }
 
@@ -1040,12 +1164,12 @@ impl Reading {
     }
 
     fn top(&mut self, d: &mut Draw<'_>, r: Rect) {
-        let (size, gap) = (d.size, d.size * 0.5);
-        d.surface("top", r, 0.0);
-        let high = size * 2.4;
+        let (size, gap) = (d.size, d.size * 0.3);
+        let high = size * 3.1;
         let y = r.y + (r.h - high) / 2.0;
         let back = d.wide("Close");
-        d.button("close", "top", Rect::new(r.x + gap, y, back, high), "Close", How::default());
+        d.button("close", "top", Rect::new(r.x + gap, y, back, high), "Close", How { flat: true, ..How::default() });
+        d.called("close", "Close the book");
         let open = |p: &Panel| Some(self.panel == *p);
         let mut all: Vec<Above> = Vec::new();
         if !self.book.contents().is_empty() {
@@ -1059,7 +1183,8 @@ impl Reading {
             all.push(("notes", "Notes", open(&Panel::Notes)));
             all.push(("bookmark", "Bookmark", Some(self.book.bookmark().is_some())));
         }
-        if self.book.takes_ink() {
+        // Nobody draws with a remote.
+        if self.book.takes_ink() && !self.tv {
             all.push(("draw", "Draw", Some(self.hand.is_some())));
         }
         all.push(("display", "Display", open(&Panel::Display)));
@@ -1091,9 +1216,19 @@ impl Reading {
             fits += 1;
         }
         let mut x = r.right() - wides[..fits].iter().map(|w| w + gap).sum::<f32>();
-        let title = Rect::new(r.x + back + gap * 3.0, r.y, x - r.x - back - gap * 6.0, r.h);
-        if title.w > size * 6.0 {
-            let style = d.theme.strong(size, d.theme.text).centered();
+        // In the middle of the window, or of what the buttons leave when they reach that far.
+        let left = r.x + back + gap * 4.0;
+        let most = x - gap * 3.0 - left;
+        let style = d.theme.strong(size, d.theme.text).lines(1).centered();
+        let wide = d.measure(self.book.title(), &style, if self.tv { 10_000.0 } else { most.max(1.0) }).0.ceil() + 2.0;
+        let middle = r.x + (r.w - wide) / 2.0;
+        let title = if middle >= left && middle + wide <= left + most {
+            Rect::new(middle, r.y, wide, r.h)
+        } else {
+            Rect::new(left, r.y, most, r.h)
+        };
+        // On a TV it is whole or isn't there: the person knows what they opened.
+        if (title.w > size * 11.0 && !self.tv) || (wide <= most && most > 0.0) {
             let words = d.measure(self.book.title(), &style, title.w).1;
             d.words(
                 "title",
@@ -1104,24 +1239,30 @@ impl Reading {
             );
         }
         for ((part, label, on), wide) in all.into_iter().zip(wides).take(fits) {
-            d.button(part, "top", Rect::new(x, y, wide, high), label, How { on, ..How::default() });
+            d.button(part, "top", Rect::new(x, y, wide, high), label, How { on, flat: true, ..How::default() });
+            match part {
+                "smaller" => d.called(part, if self.pictures() { "Smaller page" } else { "Smaller words" }),
+                "larger" => d.called(part, if self.pictures() { "Larger page" } else { "Larger words" }),
+                _ => {}
+            }
             x += wide + gap;
         }
     }
 
     fn foot(&mut self, d: &mut Draw<'_>, r: Rect) {
         let size = d.size;
-        d.surface("foot", r, 0.0);
         let (at, of) = (self.seek.unwrap_or(self.book.place().0), self.book.len());
         let words = match self.seek {
             Some(_) => format!("Go to {}", place(at, of, self.pictures())),
             None => match self.time_left() {
                 // A narrow window has no room for both.
-                Some(left) if r.w > size * 45.0 => format!("{}, {left}", self.told()),
+                Some(left) if r.w > size * 60.0 => format!("{} · {left}", self.told()),
+                // With very large letters not even for where the page is: how far that is says the most.
+                _ if r.w < size * 24.0 => format!("{}%", (at / of.max(1) as f64 * 100.0).round()),
                 _ => self.told(),
             },
         };
-        let style = TextStyle::new(size * 0.85, d.theme.text_secondary);
+        let style = TextStyle::new(size * if self.tv { 0.9 } else { 0.85 }, d.theme.text_secondary);
         let (wide, high) = d.measure(&words, &style, r.w * 0.5);
         d.words("place", Rect::new(r.right() - wide - size, r.y + (r.h - high) / 2.0, wide + 2.0, high), &words, style, Role::Status);
         let bar = Rect::new(r.x + size, r.y, r.w - wide - size * 3.5, r.h);
@@ -1200,12 +1341,12 @@ impl Reading {
     }
 
     fn strip(&self, d: &mut Draw<'_>, r: Rect, name: &str, all: Vec<(String, String, How, Option<Rgba>)>) {
-        let (size, gap, high) = (d.size, d.size * 0.4, d.size * 2.3);
+        let (size, gap, high) = (d.size, d.size * 0.4, d.size * 2.9);
         let most = r.w - size * 2.0;
         let mut rows: Vec<Vec<(usize, f32)>> = vec![Vec::new()];
         let mut used = 0.0;
         for (n, (_, label, _, swatch)) in all.iter().enumerate() {
-            let wide = d.wide(label) + if swatch.is_some() { size * 1.1 } else { 0.0 };
+            let wide = d.wide(label) + if swatch.is_some() { size } else { 0.0 };
             if used + wide + gap > most && used > 0.0 {
                 rows.push(Vec::new());
                 used = 0.0;
@@ -1224,10 +1365,10 @@ impl Reading {
             for (n, wide) in row {
                 let (part, label, how, swatch) = &all[n];
                 let rect = Rect::new(x, y, wide, high);
-                d.button(part, name, rect, label, *how);
+                d.button(part, name, rect, label, How { dot: if swatch.is_some() { size } else { 0.0 }, ..*how });
                 if let Some(colour) = swatch {
                     // The dot stands before the words, which are centred in what is left.
-                    let dot = Rect::new(x + size * 0.5, y + (high - size * 0.8) / 2.0, size * 0.8, size * 0.8);
+                    let dot = Rect::new(x + size * 0.7, y + (high - size * 0.8) / 2.0, size * 0.8, size * 0.8);
                     let paint = Paint::Box { fill: Fill::Solid(*colour), radius: size * 0.4, border: Some((1.0, d.theme.border)) };
                     d.scene.push(&format!("{READ}/{part}/dot"), dot, None, paint);
                 }
@@ -1240,7 +1381,8 @@ impl Reading {
     /// The panel beside the page.
     fn beside(&mut self, d: &mut Draw<'_>, r: Rect, before: Option<&Scene>) {
         let (size, edge) = (d.size, d.size);
-        d.surface("panel", r, 0.0);
+        // On a TV it reaches the edge of the screen, and its words keep away from it.
+        d.surface("panel", Rect { w: if self.tv { d.scene.size.0 - r.x } else { r.w }, ..r }, 0.0);
         let title = match &self.panel {
             Panel::Contents => "Contents",
             Panel::Find => "Search in this book",
@@ -1256,15 +1398,22 @@ impl Reading {
         let mut y = r.y + edge;
         d.words(
             "panel/title",
-            Rect::new(r.x + edge, y + size * 0.4, r.w - close - edge * 3.0, size * 2.0),
+            Rect::new(r.x + edge, y + size * 0.6, r.w - close - edge * 3.0, size * 2.0),
             title,
             d.theme.title(size * 1.15),
             Role::Heading,
         );
-        d.button("panel-close", "", Rect::new(r.right() - close - edge, y, close, size * 2.2), "Close", How::default());
-        y += size * 2.8;
+        d.button(
+            "panel-close",
+            "",
+            Rect::new(r.right() - close - edge * 0.5, y, close, size * 2.9),
+            "Close",
+            How { flat: true, ..How::default() },
+        );
+        d.called("panel-close", "Close this panel");
+        y += size * 3.6;
         let list = |y: f32| Rect::new(r.x, y, r.w, (r.bottom() - y).max(1.0));
-        let row = |y: f32| Rect::new(edge * 0.3, y, r.w - edge * 0.6, 0.0);
+        let row = |y: f32| Rect::new(edge * 0.45, y, r.w - edge * 0.9, 0.0);
         let none = |d: &mut Draw<'_>, y: f32, words: &str| {
             let style = TextStyle::new(size, d.theme.text_secondary).lines(6);
             d.words("panel/none", Rect::new(r.x + edge, y, r.w - edge * 2.0, 0.0), words, style, Role::Status);
@@ -1273,10 +1422,16 @@ impl Reading {
             Panel::Contents => {
                 d.scrolls("panel/list", list(y), before);
                 let mut at = 0.0;
+                let here = self.entry_at(self.book.place().0);
                 for (n, c) in self.book.contents().iter().take(ROWS).enumerate() {
                     let deep = c.depth.min(6) as f32 * size;
                     let rect = Rect::new(row(at).x + deep, at, row(at).w - deep, 0.0);
-                    at += d.row(&format!("to/{n}"), rect, &c.title, "", None);
+                    let part = format!("to/{n}");
+                    at += if here == Some(n) {
+                        d.row_here(&part, rect, &c.title, "You are here")
+                    } else {
+                        d.row(&part, rect, &c.title, "", None)
+                    };
                 }
                 d.ends(at + edge);
             }
@@ -1298,11 +1453,18 @@ impl Reading {
                     None => {}
                     Some((words, hits)) if hits.is_empty() => none(d, y, &format!("“{words}” isn't in this book.")),
                     Some((_, hits)) => {
+                        let found = match hits.len() {
+                            1 => "Found once".to_owned(),
+                            n => format!("Found {n} times"),
+                        };
+                        let style = TextStyle::new(size * 0.9, d.theme.text_secondary);
+                        y += d.words("panel/found", Rect::new(r.x + edge, y, r.w - edge * 2.0, 0.0), &found, style, Role::Status)
+                            + size * 0.5;
                         d.scrolls("panel/list", list(y), before);
                         let mut at = 0.0;
                         for (n, hit) in hits.iter().take(ROWS).enumerate() {
-                            let under = place(hit.chapter as f64, self.book.len(), self.pictures());
-                            at += d.row(&format!("hit/{n}"), row(at), hit.snippet.trim(), &under, None);
+                            let title = self.called_place(hit.chapter as f64);
+                            at += d.row(&format!("hit/{n}"), row(at), &title, &notes::whole_words(&hit.snippet), None);
                         }
                         d.ends(at + edge);
                     }
@@ -1313,9 +1475,9 @@ impl Reading {
                 d.scrolls("panel/list", list(y), before);
                 let mut at = 0.0;
                 for (part, label, on) in self.more.clone() {
-                    let rect = Rect::new(edge, at, r.w - edge * 2.0, size * 2.5);
+                    let rect = Rect::new(edge, at, r.w - edge * 2.0, size * 3.2);
                     d.button(part, "more", rect, label, How { on, ..How::default() });
-                    at += size * 2.9;
+                    at += size * 3.7;
                 }
                 d.ends(at + edge);
             }
@@ -1358,15 +1520,15 @@ impl Reading {
                 d.scrolls("panel/list", list(y), before);
                 let mut at = 0.0;
                 for m in marks.iter().take(ROWS) {
-                    let words = if m.quote.trim().is_empty() { notes::called(m) } else { m.quote.trim() };
+                    let words = notes::quoted(m);
                     let mut kind = notes::called(m).to_owned();
                     if let Some(meaning) = self.meanings.get(&m.color).filter(|w| !w.is_empty() && m.kind == "highlight") {
                         kind = format!("{kind} ({meaning})");
                     }
-                    let where_ = format!("{kind}, {}", place(m.pos, self.book.len(), self.pictures()));
+                    let where_ = format!("{kind}, {}", self.called_place(m.pos));
                     let under = if m.note.trim().is_empty() { where_ } else { format!("{} ({where_})", m.note.trim()) };
                     let colour = (m.kind != "bookmark").then(|| ink::colour(if m.color.is_empty() { "yellow" } else { &m.color }));
-                    at += d.row(&format!("mark/{}", m.id), row(at), words, &under, colour);
+                    at += d.row(&format!("mark/{}", m.id), row(at), &words, &under, colour);
                     let mut x = row(at).x + size * 0.7;
                     for (part, label) in [("edit", "Edit"), ("delete", "Delete")] {
                         if part == "edit" && m.kind != "highlight" {
@@ -1397,9 +1559,9 @@ impl Reading {
                     if x + wide > r.right() - edge {
                         (x, y) = (r.x + edge, y + size * 2.6);
                     }
-                    let how = How { on: Some(note.colour == name), ..How::default() };
+                    let how = How { on: Some(note.colour == name), dot: size * 0.9, ..How::default() };
                     d.button(&format!("tint/{name}"), "tints", Rect::new(x, y, wide, size * 2.2), label, how);
-                    let dot = Rect::new(x + size * 0.4, y + size * 0.75, size * 0.7, size * 0.7);
+                    let dot = Rect::new(x + size * 0.7, y + size * 0.75, size * 0.7, size * 0.7);
                     let fill = Fill::Solid(ink::colour(hex));
                     d.scene.push(
                         &format!("{READ}/tint/{name}/dot"),
@@ -1448,9 +1610,83 @@ impl Reading {
         on == Self::page() || on == id("seek")
     }
 
+    /// Where the arrows lead. The page is as large as the window, and what lies over it or beside it would be passed
+    /// by if only the distance counted: so each of these is gone through by itself, and left at its edge.
+    pub fn next(&self, scene: &Scene, from: NodeId, direction: Direction) -> Option<NodeId> {
+        let within = |of: &[NodeId]| spatial::nearest(scene, from, direction, false, |n| of.contains(&n.id));
+        let (seek, page) = (id("seek"), Self::page());
+        let there = |to: NodeId| scene.node(to).filter(|n| n.focus.is_some()).map(|n| n.id);
+        let inside = |of: &[NodeId]| of.contains(&from);
+        match direction {
+            Direction::Next | Direction::Previous => None,
+            _ if inside(&self.beside) => within(&self.beside).or_else(|| match direction {
+                Direction::Left => there(page),
+                Direction::Down => there(seek),
+                _ => None,
+            }),
+            _ if inside(&self.strip) => within(&self.strip).or_else(|| match direction {
+                Direction::Up => there(page),
+                Direction::Down => there(seek),
+                Direction::Right => self.beside.first().copied(),
+                _ => None,
+            }),
+            // From across the room: up from the page into the bar at the top, down from that to the one at the foot, and
+            // on to the page.
+            Direction::Up if self.afar && (from == page || from == seek && self.strip.is_empty()) => self.first_above(),
+            Direction::Up if self.afar && self.above.contains(&from) => there(page),
+            Direction::Down if self.afar && self.above.contains(&from) && self.beside.is_empty() => {
+                self.strip.first().copied().or_else(|| there(seek))
+            }
+            Direction::Down if self.afar && from == seek => there(page),
+            // The page lies under the bars of a TV, so what is nearest isn't always in the bar.
+            Direction::Left | Direction::Right if self.afar && self.above.contains(&from) => within(&self.above).or(Some(from)),
+            Direction::Down if from == page => self.strip.first().copied(),
+            Direction::Up if from == seek => self.strip.first().copied().or_else(|| there(page)).or_else(|| self.beside.last().copied()),
+            // From the bar at the top: into a panel under it, and else to the page.
+            Direction::Down if from != seek && !self.beside.is_empty() => {
+                let bar = scene.node(from).is_some_and(|n| n.focus.as_ref().is_some_and(|f| f.group.as_deref() == Some("top")));
+                let under = scene.node(from).zip(scene.node(self.beside[0])).is_some_and(|(a, b)| {
+                    let panel = self.beside.iter().filter_map(|n| scene.node(*n)).map(|n| scene.on_screen(n).0.x).fold(b.rect.x, f32::min);
+                    self.covers || a.rect.right() > panel
+                });
+                (bar && under).then(|| self.beside[0])
+            }
+            _ => None,
+        }
+    }
+
     /// Whether left and right are a part's own.
     pub fn keeps(&self, from: NodeId, direction: Direction) -> bool {
-        matches!(direction, Direction::Left | Direction::Right) && self.grabs(from)
+        // Up on the page scrolls it where it can be scrolled, and else brings the bars back.
+        let up = direction == Direction::Up && self.afar && from == Self::page() && (!self.bars || self.scrolls());
+        up || matches!(direction, Direction::Left | Direction::Right) && self.grabs(from)
+    }
+
+    /// Words that run down in one long page.
+    fn scrolls(&self) -> bool {
+        !self.pictures() && self.flows() == Layout::Scroll
+    }
+
+    /// Where focus goes first in the bar at the top: not to what closes the book.
+    fn first_above(&self) -> Option<NodeId> {
+        self.above.get(1).or(self.above.first()).copied()
+    }
+
+    /// Focus is somewhere else now. From across the room the bars go away as the page is gone back to. `true`: the
+    /// screen changes with it.
+    pub fn gone_to(&mut self, to: NodeId) -> bool {
+        let away = self.above.contains(&to) || self.strip.contains(&to) || self.beside.contains(&to) || to == id("seek");
+        let back = std::mem::replace(&mut self.away, away) && to == Self::page();
+        let gone = back && self.afar && self.bars && self.panel == Panel::None;
+        self.bars &= !gone;
+        gone
+    }
+
+    /// Brings the bars back for a remote or a controller, and goes to them.
+    fn show_bars(&mut self, ask: &mut Ask) {
+        (self.bars, self.hint) = (true, false);
+        let first = if self.book.contents().is_empty() { "find-open" } else { "contents" };
+        ask.focus(id(first));
     }
 
     /// How hard the pen is pressed.
@@ -1543,7 +1779,7 @@ impl Reading {
     }
 
     /// Back closes what is open first. `false`: nothing is, so the book closes.
-    pub fn back(&mut self) -> bool {
+    pub fn back(&mut self, ask: &mut Ask) -> bool {
         if self.panel != Panel::None {
             self.panel = Panel::None;
         } else if self.hand.is_some() {
@@ -1552,6 +1788,9 @@ impl Reading {
             self.unselect();
         } else if self.zoom > 1.0 {
             (self.zoom, self.jump) = (1.0, true);
+        } else if self.afar && self.bars && self.away {
+            (self.bars, self.away) = (false, false);
+            ask.focus(Self::page());
         } else {
             return false;
         }
@@ -1584,6 +1823,7 @@ impl Reading {
                 let to = to.clamp(0.0, self.book.len() as f64 - 0.001);
                 self.go(work, move |b| async move { b.go(to).await.map(|()| true) });
             }
+            Event::Up if self.afar && focused == Some(Self::page()) && !self.scrolls() => self.show_bars(ask),
             Event::Left => return Some(self.turn(back, work, look)),
             Event::Right => return Some(self.turn(on, work, look)),
             // In a scrolled chapter, up and down on the page scroll it.
@@ -1639,9 +1879,28 @@ impl Reading {
         }
     }
 
-    fn open(&mut self, panel: Panel) {
+    fn open(&mut self, panel: Panel, ask: &mut Ask) {
         self.bars = true;
         self.panel = if self.panel == panel { Panel::None } else { panel };
+        // Whoever opened it with keys or a controller goes on in it, at what they most likely want.
+        let first = match self.panel {
+            Panel::None => return,
+            Panel::Contents => format!("to/{}", self.entry_at(self.book.place().0).unwrap_or_default()),
+            Panel::Notes => self.book.marks().first().map_or("panel-close".into(), |m| format!("mark/{}", m.id)),
+            Panel::Display => format!("layout/{}", self.layout_name()),
+            Panel::More => self.more.first().map_or("panel-close", |(part, ..)| *part).to_owned(),
+            Panel::Find => "find".into(),
+            _ => "panel-close".into(),
+        };
+        ask.focus(id(&first));
+    }
+
+    /// Goes back to the page from a panel that lies over it, once something in it was gone to.
+    fn uncover(&mut self, ask: &mut Ask) {
+        if self.covers {
+            self.panel = Panel::None;
+            ask.focus(Self::page());
+        }
     }
 
     /// A part of the screen was pressed.
@@ -1657,22 +1916,25 @@ impl Reading {
             self.panel = Panel::None;
         }
         match name {
-            "more" => self.open(Panel::More),
+            "more" => self.open(Panel::More, ask),
             "close" => return Asks::Close,
+            "next" if self.afar => self.show_bars(ask),
             "next" => return self.turn(Turn::Next, work, look),
-            "display" => self.open(Panel::Display),
+            "display" => self.open(Panel::Display, ask),
             "note-go" => {
                 if let Panel::Footnote { to, .. } = std::mem::replace(&mut self.panel, Panel::None) {
                     ask.focus(Self::page());
                     self.go(work, move |b| async move { b.follow(&to).await });
                 }
             }
-            "contents" => self.open(Panel::Contents),
+            "contents" => self.open(Panel::Contents, ask),
             "find-open" => {
-                self.open(Panel::Find);
-                ask.focus(if self.panel == Panel::Find { id("find") } else { Self::page() });
+                self.open(Panel::Find, ask);
+                if self.panel == Panel::None {
+                    ask.focus(Self::page());
+                }
             }
-            "notes" => self.open(Panel::Notes),
+            "notes" => self.open(Panel::Notes, ask),
             "panel-close" => {
                 self.panel = Panel::None;
                 ask.focus(Self::page());
@@ -1687,6 +1949,7 @@ impl Reading {
                 });
             }
             "to" => {
+                self.uncover(ask);
                 if let Some(to) = number.and_then(|n| self.book.contents().get(n)).map(|c| c.to.clone()) {
                     if self.pictures() {
                         if let Ok(page) = to.parse() {
@@ -1698,6 +1961,7 @@ impl Reading {
                 }
             }
             "hit" => {
+                self.uncover(ask);
                 let hit = number.and_then(|n| self.hits.as_ref()?.1.get(n)).cloned();
                 if let Some(hit) = hit {
                     if self.pictures() {
@@ -1719,17 +1983,20 @@ impl Reading {
                 let found = which.parse().ok().and_then(|n: i64| self.book.marks().into_iter().find(|m| m.id == n));
                 let Some(mark) = found else { return Asks::Nothing };
                 match name {
-                    "mark" => self.show_it(mark, work),
+                    "mark" => {
+                        self.uncover(ask);
+                        self.show_it(mark, work);
+                    }
                     "edit" => {
                         self.edit(mark);
                         ask.focus(id("note"));
                     }
-                    _ => self.mark(work, move |b| async move { b.remove_mark(mark.id).await.map(|()| "It is gone.".into()) }),
+                    _ => self.mark(work, move |b| async move { b.remove_mark(mark.id).await.map(|()| "Deleted.".into()) }),
                 }
             }
             "bookmark" if self.book.keeps_marks() => {
                 self.mark(work, move |b| async move {
-                    b.toggle_bookmark().await.map(|on| if on { "Bookmarked." } else { "The bookmark is gone." }.into())
+                    b.toggle_bookmark().await.map(|on| if on { "Bookmarked." } else { "Bookmark removed." }.into())
                 });
             }
             "aloud" => return self.listen(which, work),

@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Notify;
-use witty_app::server::{Claim, Keys, Known, Pairing, Reached, Remote, Renewed, Server, ServerError, find};
+use witty_app::server::{Claim, Keys, Known, Reached, Remote, Renewed, Server, ServerError, find};
 
 /// The app's name in the system's store for secrets.
 const SERVICE: &str = "com.wittywilla.wittyreader";
@@ -28,6 +28,15 @@ const READY: (Duration, usize) = (Duration::from_secs(4), 300);
 /// The most servers the app keeps.
 pub const MOST_SERVERS: usize = 8;
 
+/// A code to approve at the server, as a page shows it: without what the app proves itself with.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Code {
+    /// The code.
+    pub code: String,
+    /// The PIN beside it, when the server wants one.
+    pub pin: Option<String>,
+}
+
 /// How the app and the server stand.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Step {
@@ -37,7 +46,7 @@ pub enum Step {
     /// One was found, and the person says whether it is theirs.
     Found(Known),
     /// A code waits to be approved there.
-    Code(Known, Pairing),
+    Code(Known, Code),
     /// The person is signed in.
     In(Known),
     /// They were, and have to connect again.
@@ -253,7 +262,15 @@ impl Library {
             Step::Out | Step::In(_) => return,
         };
         let round = self.far_ask();
-        let device = format!("WittyReader on {}", std::env::consts::OS);
+        let device = format!(
+            "WittyReader on {}",
+            match std::env::consts::OS {
+                "macos" => "a Mac",
+                "windows" => "Windows",
+                "linux" => "Linux",
+                other => other,
+            }
+        );
         let mut pairing = match known.pair(&device, std::env::consts::OS).await {
             Ok(p) => p,
             Err(e) if self.far_answers(round) => {
@@ -263,7 +280,8 @@ impl Library {
         };
         let mut away = 0;
         while self.far_answers(round) {
-            self.far_change(|f| (f.busy, f.step) = (false, Step::Code(known.clone(), pairing.clone())));
+            let shown = Code { code: pairing.code.clone(), pin: pairing.pin.clone() };
+            self.far_change(|f| (f.busy, f.step) = (false, Step::Code(known.clone(), shown)));
             tokio::time::sleep(ASK).await;
             let how = known.claim(&pairing).await;
             if !self.far_answers(round) {

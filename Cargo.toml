@@ -11,18 +11,18 @@ repository = "https://github.com/wittywilla/WittyReader"
 publish = false
 
 [workspace.dependencies]
-witty-api = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "b80db9d6f7c76726d743c526a521c98e3e273402" }
-witty-app = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "b80db9d6f7c76726d743c526a521c98e3e273402", features = ["server"] }
-witty-host = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "b80db9d6f7c76726d743c526a521c98e3e273402" }
-witty-credits = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "b80db9d6f7c76726d743c526a521c98e3e273402" }
-witty-screens = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "b80db9d6f7c76726d743c526a521c98e3e273402" }
-witty-screens-text = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "b80db9d6f7c76726d743c526a521c98e3e273402" }
+witty-api = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "3084547456008e2d2bdb689c40b3fae626d8727b" }
+witty-app = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "3084547456008e2d2bdb689c40b3fae626d8727b", features = ["server"] }
+witty-host = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "3084547456008e2d2bdb689c40b3fae626d8727b" }
+witty-credits = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "3084547456008e2d2bdb689c40b3fae626d8727b" }
+witty-screens = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "3084547456008e2d2bdb689c40b3fae626d8727b" }
+witty-screens-text = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "3084547456008e2d2bdb689c40b3fae626d8727b" }
 
 # The window, and how it draws: the same crates as every Witty app's.
-witty-page = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "b80db9d6f7c76726d743c526a521c98e3e273402" }
-witty-paint = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "b80db9d6f7c76726d743c526a521c98e3e273402" }
-witty-scene = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "b80db9d6f7c76726d743c526a521c98e3e273402" }
-witty-shell = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "b80db9d6f7c76726d743c526a521c98e3e273402" }
+witty-page = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "3084547456008e2d2bdb689c40b3fae626d8727b" }
+witty-paint = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "3084547456008e2d2bdb689c40b3fae626d8727b" }
+witty-scene = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "3084547456008e2d2bdb689c40b3fae626d8727b" }
+witty-shell = { git = "https://github.com/wittywilla/WittyMediaSDK", rev = "3084547456008e2d2bdb689c40b3fae626d8727b" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

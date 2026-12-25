@@ -127,6 +127,10 @@ pub struct How {
     pub left: bool,
     /// It does away with something.
     pub danger: bool,
+    /// It has no line around it: one of many in a bar.
+    pub flat: bool,
+    /// How far in its words begin, where a dot of color stands before them.
+    pub dot: f32,
 }
 
 /// Draws into a scene, in reading order.
@@ -202,6 +206,7 @@ impl<'a> Draw<'a> {
         let (ground, ink, line) = match how {
             How { main: true, .. } => (t.accent, t.on_accent, None),
             How { on: Some(true), .. } => (t.selected, t.text, Some((1.0, t.selected_line))),
+            How { flat: true, .. } => (Rgba([t.card.0[0], t.card.0[1], t.card.0[2], 0]), t.text, None),
             How { danger: true, .. } => (t.card, t.danger, Some((1.0, t.outline))),
             How { left: true, .. } => (t.card, t.text, None),
             _ => (t.card, t.text, Some((1.0, t.outline))),
@@ -225,22 +230,44 @@ impl<'a> Draw<'a> {
         let mut style = TextStyle::new(self.size, ink);
         style.align = if how.left { Align::Start } else { Align::Center };
         let inset = self.size * 0.6;
-        let inner = Rect::new(rect.x + inset, rect.y, rect.w - 2.0 * inset, rect.h);
+        let inner = Rect::new(rect.x + inset + how.dot, rect.y, rect.w - 2.0 * inset - how.dot, rect.h);
         let high = self.measure(label, &style, inner.w).1;
         let place = Rect::new(inner.x, rect.y + (rect.h - high) / 2.0, inner.w, high);
         self.scene.push(&format!("{READ}/{part}/words"), place, self.scroller, Paint::Text { text: label.into(), style });
     }
 
+    /// What a part is called where its own words say too little to someone who only hears them.
+    pub fn called(&mut self, part: &str, name: &str) {
+        let this = id(part);
+        if let Some(access) = self.scene.nodes.iter_mut().find(|n| n.id == this).and_then(|n| n.access.as_mut()) {
+            access.label = name.to_owned();
+        }
+    }
+
+    /// The row of a list the person is at: it is marked as what is chosen is.
+    pub fn row_here(&mut self, part: &str, rect: Rect, title: &str, under: &str) -> f32 {
+        let from = self.scene.nodes.len();
+        let high = self.row(part, rect, title, under, None);
+        let paint =
+            Paint::Box { fill: Fill::Solid(self.theme.selected), radius: self.theme.row, border: Some((1.0, self.theme.selected_line)) };
+        let node = &mut self.scene.nodes[from];
+        node.paint = paint;
+        if let Some(access) = &mut node.access {
+            access.selected = true;
+        }
+        high
+    }
+
     /// A row of a list: a title, and a line under it. It gives how high it is.
     pub fn row(&mut self, part: &str, rect: Rect, title: &str, under: &str, mark: Option<Rgba>) -> f32 {
-        let (size, edge) = (self.size, self.size * 0.7);
+        let (size, edge, over) = (self.size, self.size * 0.55, self.size * 0.7);
         let start = rect.x + edge + if mark.is_some() { size * 0.8 } else { 0.0 };
         let wide = rect.right() - edge - start;
         let (one, two) =
-            (self.theme.strong(size, self.theme.text).lines(3), TextStyle::new(size * 0.85, self.theme.text_secondary).lines(2));
+            (self.theme.strong(size, self.theme.text).lines(3), TextStyle::new(size * 0.9, self.theme.text_secondary).lines(4));
         let first = self.measure(title, &one, wide).1;
         let second = if under.is_empty() { 0.0 } else { self.measure(under, &two, wide).1 + 2.0 };
-        let high = first + second + edge * 1.4;
+        let high = first + second + over * 2.0;
         let whole = Rect::new(rect.x, rect.y, rect.w, high);
         let focus = self.focus("list");
         let node = self.scene.push(&Self::key(part), whole, self.scroller, Paint::None);
@@ -249,7 +276,7 @@ impl<'a> Draw<'a> {
         node.access = Some(Access::new(Role::Button, said));
         self.states(part, whole, self.theme.row, self.theme.hover);
         if let Some(colour) = mark {
-            let bar = Rect::new(rect.x + edge, rect.y + edge * 0.7, 4.0, first + second);
+            let bar = Rect::new(rect.x + edge, rect.y + over, 4.0, first + second);
             self.scene.push(
                 &format!("{READ}/{part}/mark"),
                 bar,
@@ -257,7 +284,7 @@ impl<'a> Draw<'a> {
                 Paint::Box { fill: Fill::Solid(colour), radius: 2.0, border: None },
             );
         }
-        let y = rect.y + edge * 0.7;
+        let y = rect.y + over;
         self.scene.push(
             &format!("{READ}/{part}/title"),
             Rect::new(start, y, wide, first),
