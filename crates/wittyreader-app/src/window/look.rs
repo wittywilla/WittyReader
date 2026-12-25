@@ -13,6 +13,7 @@
 
 use super::*;
 use std::thread::sleep;
+use witty_app::server::Remote;
 use witty_scene::Paint;
 use witty_shell::Waker;
 
@@ -23,6 +24,7 @@ struct Seen {
     app: Window,
     text: Text,
     out: PathBuf,
+    comfort: witty_shell::Comfort,
 }
 
 fn viewport(size: (f32, f32), tv: bool) -> Viewport {
@@ -50,7 +52,7 @@ impl Seen {
 
     /// The screen as it is at one size, with its pictures read.
     fn scene(&mut self, size: (f32, f32), tv: bool) -> witty_scene::Scene {
-        let v = viewport(size, tv);
+        let v = Viewport { comfort: self.comfort, ..viewport(size, tv) };
         let mut before = None;
         for _ in 0..6 {
             let scene = self.app.scene(&v, before.as_ref(), &mut self.text);
@@ -72,7 +74,12 @@ impl Seen {
     }
 
     fn picture(&mut self, name: &str, sizes: &[&str]) {
-        for (size, w, h, tv) in SIZES.into_iter().filter(|(n, ..)| sizes.is_empty() || sizes.contains(n)) {
+        let chosen: Vec<_> = SIZES.into_iter().filter(|(n, ..)| sizes.is_empty() || sizes.contains(n)).collect();
+        self.draw(name, &chosen);
+    }
+
+    fn draw(&mut self, name: &str, sizes: &[(&str, f32, f32, bool)]) {
+        for &(size, w, h, tv) in sizes {
             let scene = self.scene((w, h), tv);
             let marks = witty_paint::Marks { focused: scene.default_focus, ..Default::default() };
             let (pictures, _) = self.app.sources();
@@ -148,7 +155,7 @@ fn screens() {
         .collect();
 
     let app = Window::new(PathBuf::from(modules), data, Waker::new(|| {}));
-    let mut s = Seen { app, text: Text::default(), out: out.into() };
+    let mut s = Seen { app, text: Text::default(), out: out.into(), comfort: Default::default() };
     s.until("the app starts", |a| a.library.is_some() && !a.trail.is_empty());
     s.picture("welcome", &[]);
     s.app.change(|k| k.welcomed = true, &mut Ask::default());
@@ -321,7 +328,7 @@ fn books() {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
 
     let app = Window::new(PathBuf::from(modules), data.clone(), Waker::new(|| {}));
-    let mut s = Seen { app, text: Text::default(), out: out.into() };
+    let mut s = Seen { app, text: Text::default(), out: out.into(), comfort: Default::default() };
     s.until("the app starts", |a| a.library.is_some() && !a.trail.is_empty());
     s.app.change(|k| k.welcomed = true, &mut Ask::default());
     s.app.add(files.clone(), false, &mut Ask::default());
@@ -380,4 +387,175 @@ fn books() {
         println!("cover of {}: {:?}", b.title, b.picture.chars().take(60).collect::<String>());
     }
     drop(std::fs::remove_dir_all(data));
+}
+
+/// The sizes the tour is drawn at.
+const TOUR: [(&str, f32, f32, bool); 4] =
+    [("phone", 390.0, 844.0, false), ("computer", 1440.0, 900.0, false), ("wide", 2560.0, 1080.0, false), ("tv", 1920.0, 1080.0, true)];
+
+/// Draws every page of the app with a shelf of made-up books: the first start, the shelf, an open book with its
+/// panels, the settings, a server at every step, and what is said when a file can't be opened. Once in the usual
+/// look, once in a light one, and once with letters twice as large.
+///
+/// ```bash
+/// packaging/pictures/books.py <made-up books>
+/// WITTYREADER_TOUR="<modules>;<made-up books>;<pictures>" cargo test --bin wittyreader -- --ignored tour
+/// ```
+#[test]
+#[ignore = "needs a folder of modules and made-up books"]
+fn tour() {
+    use wittyreader::server::{Far, Step};
+    let given = std::env::var("WITTYREADER_TOUR").expect("WITTYREADER_TOUR=<modules>;<books>;<pictures>");
+    let [modules, books, out]: [&str; 3] = given.split(';').collect::<Vec<_>>().try_into().expect("three folders");
+    let work = std::env::temp_dir().join(format!("wittyreader-tour-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    let (data, shelf) = (work.join("data"), work.join("Books"));
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&shelf).unwrap();
+    std::fs::create_dir_all(out).unwrap();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(PathBuf::from(books).join("shelf"))
+        .unwrap()
+        .flatten()
+        .map(|f| {
+            let to = shelf.join(f.file_name());
+            std::fs::copy(f.path(), &to).unwrap();
+            to
+        })
+        .collect();
+    files.sort();
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
+    let app = Window::new(PathBuf::from(modules), data, Waker::new(|| {}));
+    let mut s = Seen { app, text: Text::default(), out: out.into(), comfort: Default::default() };
+    s.draw("00-opening", &TOUR[1..2]);
+    s.until("the app starts", |a| a.library.is_some() && !a.trail.is_empty());
+    s.app.toast = None;
+
+    let looks: [(&str, &str, f32, &[(&str, f32, f32, bool)]); 3] =
+        [("dark", "", 1.0, &TOUR), ("light", "light", 1.0, &TOUR), ("large", "", 2.0, &TOUR[..2])];
+    let wear = |s: &mut Seen, theme: &str, scale: f32| {
+        s.comfort.text_scale = scale;
+        s.app.change(|k| k.theme = theme.into(), &mut Ask::default());
+    };
+    for (look, theme, scale, sizes) in looks {
+        wear(&mut s, theme, scale);
+        s.app.trail.clear();
+        s.go(pages::WELCOME);
+        s.draw(&format!("{look}-01-welcome"), sizes);
+        s.go(pages::LIBRARY);
+        s.draw(&format!("{look}-02-empty"), sizes);
+        s.go(pages::NOTES);
+        s.draw(&format!("{look}-03-no-notes"), &sizes[..2]);
+    }
+
+    s.app.change(|k| k.welcomed = true, &mut Ask::default());
+    s.app.add(vec![shelf.clone()], false, &mut Ask::default());
+    s.until("the books are in", |a| a.shelf.books.len() == files.len());
+    s.go(pages::LIBRARY);
+    s.pump(100);
+    // Some are begun, and one is read.
+    for (n, at) in [(9, 4.0), (11, 5.0), (3, 5.99), (1, 3.4), (0, 1.35)] {
+        s.open(&files[n]);
+        let book = s.app.reading.as_ref().expect("open").book().clone();
+        runtime.block_on(book.go(at)).expect("a place");
+        if n == 0 {
+            runtime.block_on(book.toggle_bookmark()).expect("a bookmark");
+        }
+        s.pump(5);
+        s.press("close");
+        s.pump(5);
+    }
+    s.until("the books are begun", |a| a.shelf.books.iter().filter(|b| b.reached > 0.0).count() >= 4);
+    s.pump(20);
+    let lamp = s.app.shelf.books.iter().find(|b| b.file == files[0]).expect("the first book").key.clone();
+
+    for (look, theme, scale, sizes) in looks {
+        wear(&mut s, theme, scale);
+        s.app.toast = None;
+        let named = |n: &str| format!("{look}-{n}");
+        s.go(pages::LIBRARY);
+        s.draw(&named("10-library"), sizes);
+        s.go(&pages::address(pages::LIBRARY, &[("search", "zebra")]));
+        s.draw(&named("11-nothing-found"), &sizes[..2]);
+        s.go("/page/wittyreader-shelf");
+        s.draw(&named("12-series"), sizes);
+        s.go(&pages::book(&lamp));
+        s.draw(&named("13-book"), sizes);
+        s.go(pages::NOTES);
+        s.pump(10);
+        s.draw(&named("14-notes"), sizes);
+        s.go("/page/wittyreader-folders");
+        s.draw(&named("15-folders"), &sizes[..2]);
+        for (n, page) in
+            [("20-settings", "settings"), ("21-look", "look"), ("22-voice", "voice"), ("23-colors", "colours"), ("24-about", "about")]
+        {
+            s.go(&format!("/page/wittyreader-{page}"));
+            let few = if n == "20-settings" || n == "21-look" { sizes } else { &sizes[..2] };
+            s.draw(&named(n), few);
+        }
+        // A server that isn't there: the steps are shown as they would be, and nothing is asked of anyone.
+        let known = witty_app::server::Known {
+            address: "http://192.168.1.20:8080".into(),
+            name: "Attic".into(),
+            person: "Wren".into(),
+            fingerprint: "4F2A 91C0 77BE".into(),
+            ..Default::default()
+        };
+        let pairing = wittyreader::server::Code { code: "K7QM-2XPD".into(), pin: None };
+        let list = ["The Salt Road", "Eleven Windows", "A Clock for Edda"].iter().enumerate();
+        let theirs = list.map(|(n, t)| Remote { id: n.to_string(), kind: "book".into(), title: (*t).into(), ..Remote::default() });
+        let theirs: Vec<Remote> = theirs.collect();
+        for (n, step) in [
+            ("30-server", Step::Out),
+            ("31-server-found", Step::Found(known.clone())),
+            ("32-server-code", Step::Code(known.clone(), pairing)),
+            ("33-server-in", Step::In(known.clone())),
+            ("34-server-lost", Step::Lost(known.clone())),
+        ] {
+            s.go(pages::SERVER);
+            let books = if matches!(step, Step::In(_)) { theirs.clone() } else { Vec::new() };
+            s.app.shelf.far = Far { step, books, ..Far::default() };
+            s.app.trail.iter_mut().for_each(Entry::stale);
+            s.draw(&named(n), if n == "30-server" { sizes } else { &sizes[..2] });
+        }
+        s.app.shelf.far = Far { problem: "Nothing answers at that address. Is the server on, and is this device on the same network?".into(), ..Far::default() };
+        s.app.trail.iter_mut().for_each(Entry::stale);
+        s.draw(&named("35-server-away"), &sizes[..2]);
+        s.app.shelf.far = Far::default();
+
+        s.app.trail.clear();
+        s.go(pages::LIBRARY);
+        s.open(&files[0]);
+        s.draw(&named("40-reading"), sizes);
+        for (n, part) in [("41-contents", "contents"), ("42-search", "find-open"), ("43-book-notes", "notes"), ("44-display", "display")] {
+            s.press(part);
+            if part == "find-open" {
+                s.app.act(Action::Control { node: parts::READ.into(), part: "nothing".into() }, &mut Ask::default());
+                let field = parts::id("find");
+                s.app.event(Event::Type(field, "kettle".into()), &mut Ask::default());
+                s.press("find-now");
+                s.pump(30);
+            }
+            s.draw(&named(n), sizes);
+            s.press("panel-close");
+        }
+        s.press("draw");
+        s.draw(&named("45-draw"), &sizes[..2]);
+        s.press("hand/none");
+        s.press("close");
+        s.open(&files[9]);
+        s.draw(&named("46-pdf"), sizes);
+        s.press("close");
+        s.open(&files[11]);
+        s.draw(&named("47-comic"), sizes);
+        s.press("close");
+
+        for (n, file) in [("50-damaged", "damaged.epub"), ("51-locked", "locked.pdf")] {
+            s.app.toast = None;
+            s.app.add(vec![PathBuf::from(books).join(file)], true, &mut Ask::default());
+            s.until("it is refused", |a| a.opening.is_none());
+            s.draw(&named(n), sizes);
+            s.app.back(&mut Ask::default());
+        }
+    }
+    drop(std::fs::remove_dir_all(work));
 }
