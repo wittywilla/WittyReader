@@ -17,10 +17,10 @@ What changed in WittyReader, newest first. What changed before it had a reposito
 - **Your files stay where they are.** The app no longer copies them. Add files, or a **folder** it keeps looking through.
 - **The reader modules of the server read your books**, the very same programs, with your notes kept in the same form.
 - **Zoom** in PDFs and comics, and a **text size** for books.
-- **Reading choices:** one page, two or scrolling; page colours, brightness and warmth; fit and reading side for PDFs and comics;
+- **Reading choices:** one page, two or scrolling; page colors, brightness and warmth; fit and reading side for PDFs and comics;
   footnotes over the page; time left.
 - **A renamed or moved book keeps your place and notes.** It is known by what is in the file.
-- **Notes** say their chapter or page, are exported as filtered or per book (Markdown or a backup file), colours can be given a
+- **Notes** say their chapter or page, are exported as filtered or per book (Markdown or a backup file), colors can be given a
   meaning, and marks can be undone and redone.
 - **A book's own look:** its pictures and drawings show in the text, and where it brings fonts you can read it in them.
 - **PDFs:** the app can highlight words and read pages aloud. It waits for a PDF module that gives the words in the form the SDK reads.
@@ -32,7 +32,7 @@ What changed in WittyReader, newest first. What changed before it had a reposito
   kept on both sides. The sign-in is in your system's store for secrets.
 - **Look up a word** on your device, by its base form too. An English dictionary comes with the app: the
   [Open English Wordnet](https://en-word.net) 2026, under CC BY 4.0.
-- **Every part's licence** can be read in About WittyReader.
+- **Every part's license** can be read in About WittyReader.
 - **Gone:** the web app, as a server's own pages read books in a browser. **Not there yet:** highlights and reading aloud in PDFs.
 - The library of the older app isn't taken over: add your files again. Its notes can't be brought in.
 

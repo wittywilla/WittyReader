@@ -18,7 +18,7 @@ It's a standalone app for Windows, macOS and Linux, not a server module. It's pa
 
 - **Books (EPUB)** with [WittyEbook](https://github.com/wittywilla/WittyEbook), **PDFs** with [WittyPDF](https://github.com/wittywilla/WittyPDF), and **comics (CBZ)** with [WittyComics](https://github.com/wittywilla/WittyComics). They open where you left them.
 - **Contents, search, bookmarks, footnotes over the page, and a zoom** or text size.
-- **One page, two, or scrolling**; page colours, brightness and warmth; how PDFs and comics fit and which side they are read from.
+- **One page, two, or scrolling**; page colors, brightness and warmth; how PDFs and comics fit and which side they are read from.
 - **Time left**, from your own reading pace.
 - **Highlights and notes** in books, with quotes you can copy with their source, and a **pen** with pressure in books and PDFs.
 
@@ -53,7 +53,7 @@ What the older app could do, and what this one can so far, is in [the parity lis
 | Ctrl+O | Add files |
 | Ctrl+F | Search in the book |
 | Ctrl+D | Bookmark the page |
-| Ctrl+K | Display: layout, page colours, light |
+| Ctrl+K | Display: layout, page colors, light |
 | Ctrl+T | Contents |
 | Ctrl+Z, Ctrl+Y | Undo, redo (marks and drawings) |
 | Ctrl+C | Copy the words you selected |
@@ -97,9 +97,9 @@ How it is put together:
 
 Raise `version` in `Cargo.toml`, then run the *Release* workflow (`tag.yml`) with that version. It tags the commit, and the tag builds every installer and publishes them. A version with a suffix such as `-beta` is a prerelease. Nothing is signed yet, so Windows and macOS warn.
 
-## Licence
+## License
 
-GNU GPL v3.0 or later: see [LICENSE](LICENSE) and [NOTICE](NOTICE). If you redistribute it or build on it, please keep the NOTICE attribution. The reader modules that come with it are under the GNU AGPL v3.0 or later. The English dictionary is the [Open English Wordnet](https://en-word.net) 2026, by the Open English Wordnet team, derived from Princeton WordNet, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), converted to the app's own file. Every other part is listed in the app and beside it, with its licence.
+GNU GPL v3.0 or later: see [LICENSE](LICENSE) and [NOTICE](NOTICE). If you redistribute it or build on it, please keep the NOTICE attribution. The reader modules that come with it are under the GNU AGPL v3.0 or later. The English dictionary is the [Open English Wordnet](https://en-word.net) 2026, by the Open English Wordnet team, derived from Princeton WordNet, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), converted to the app's own file. Every other part is listed in the app and beside it, with its license.
 
 ## Legal
 
