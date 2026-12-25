@@ -128,7 +128,7 @@ enum Panel {
     Contents,
     Find,
     Notes,
-    Note(Draft),
+    Note(Box<Draft>),
     Word,
     Display,
     Footnote {
@@ -949,7 +949,7 @@ impl Reading {
                         self.unselect();
                     } else {
                         let part = (x - self.area.x) / self.area.w.max(1.0);
-                        let from_right = if self.pictures() { self.from_right() } else { self.book.right_to_left() };
+                        let from_right = if self.pictures() { self.reads_from_right() } else { self.book.right_to_left() };
                         let on = if from_right { Turn::Back } else { Turn::Next };
                         let back = if from_right { Turn::Next } else { Turn::Back };
                         match part {
@@ -1040,7 +1040,7 @@ impl Reading {
 
     fn edit(&mut self, mark: Mark) {
         let colour = if mark.color.is_empty() { "yellow".to_owned() } else { mark.color.clone() };
-        self.panel = Panel::Note(Draft { quote: mark.quote.clone(), colour, words: mark.note.clone(), of: Some(mark) });
+        self.panel = Panel::Note(Box::new(Draft { quote: mark.quote.clone(), colour, words: mark.note.clone(), of: Some(mark) }));
         self.bars = true;
     }
 
@@ -1114,7 +1114,7 @@ impl Reading {
         let focus = d.focus("");
         let node = d.scene.push(&format!("{READ}/page"), self.room, None, Paint::None);
         // Under a panel that covers it, it can't be gone to.
-        (node.focus, node.action) = (Some(focus).filter(|_| !self.covers), Some(press("next")));
+        (node.focus, node.action) = ((!self.covers).then_some(focus), Some(press("next")));
         node.access = Some(Access::new(Role::Main, format!("{}. {}. Return turns the page.", title, self.told())));
         // The page has focus while it is read. A ring around all of the window would only be in the way, so a
         // short line at its head says so.
@@ -1348,7 +1348,7 @@ impl Reading {
             return;
         }
         let far = (at / of as f64).clamp(0.0, 1.0) as f32;
-        let from_right = if self.pictures() { self.from_right() } else { self.book.right_to_left() };
+        let from_right = if self.pictures() { self.reads_from_right() } else { self.book.right_to_left() };
         let far = if from_right { 1.0 - far } else { far };
         let line = |x: f32, w: f32| Rect::new(x, bar.y + bar.h / 2.0 - 2.0, w, 4.0);
         let paint = |c| Paint::Box { fill: Fill::Solid(c), radius: 2.0, border: None };
@@ -1827,18 +1827,18 @@ impl Reading {
     }
 
     /// The pointer moves while the page or the bar at the foot is held.
-    pub fn grabbed(&mut self, on: NodeId, x: f32, y: f32, done: bool, work: &Work, look: &Look, ask: &mut Ask) {
+    pub fn grabbed(&mut self, on: NodeId, (x, y): (f32, f32), done: bool, work: &Work, look: &Look, ask: &mut Ask) {
         ask.refresh();
         if on == id("seek") {
             let bar = self.shown_bar;
             let part = f64::from(((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0));
-            let from_right = if self.pictures() { self.from_right() } else { self.book.right_to_left() };
+            let from_right = if self.pictures() { self.reads_from_right() } else { self.book.right_to_left() };
             let part = if from_right { 1.0 - part } else { part };
             let of = self.book.len() as f64;
             let to = if self.pictures() { (part * of).floor().min(of - 1.0) } else { (part * of).min(of - 0.001) };
             self.seek = (!done).then_some(to);
             if done && self.pictures() {
-                self.to_page(to as usize, work);
+                self.turn_to_page(to as usize, work);
             } else if done {
                 self.go(work, move |b| async move { b.go(to).await.map(|()| true) });
             }
@@ -1932,7 +1932,7 @@ impl Reading {
     /// What was typed, or a key. `None`: it isn't for the book.
     pub fn event(&mut self, event: &Event, focused: Option<NodeId>, work: &Work, look: &Look, ask: &mut Ask) -> Option<Asks> {
         ask.refresh();
-        let from_right = if self.pictures() { self.from_right() } else { self.book.right_to_left() };
+        let from_right = if self.pictures() { self.reads_from_right() } else { self.book.right_to_left() };
         let (on, back) = if from_right { (Turn::Back, Turn::Next) } else { (Turn::Next, Turn::Back) };
         match event {
             Event::Type(field, words) => {
@@ -1946,7 +1946,7 @@ impl Reading {
                 let step = if (*event == Event::Right) == from_right { -step } else { step };
                 let to = (self.book.place().0 + step).clamp(0.0, self.book.len() as f64 - 0.001);
                 if self.pictures() {
-                    self.to_page(to as usize, work);
+                    self.turn_to_page(to as usize, work);
                 } else {
                     self.go(work, move |b| async move { b.go(to).await.map(|()| true) });
                 }
@@ -2088,7 +2088,7 @@ impl Reading {
                 if let Some(to) = number.and_then(|n| self.book.contents().get(n)).map(|c| c.to.clone()) {
                     if self.pictures() {
                         if let Ok(page) = to.parse() {
-                            self.to_page(page, work);
+                            self.turn_to_page(page, work);
                         }
                     } else {
                         self.go(work, move |b| async move { b.follow(&to).await });
@@ -2100,7 +2100,7 @@ impl Reading {
                 let hit = number.and_then(|n| self.hits.as_ref()?.1.get(n)).cloned();
                 if let Some(hit) = hit {
                     if self.pictures() {
-                        self.to_page(hit.chapter, work);
+                        self.turn_to_page(hit.chapter, work);
                     } else {
                         self.go(work, move |b| async move { b.show(&hit).await.map(|()| true) });
                     }
@@ -2175,7 +2175,7 @@ impl Reading {
             }
             "note-new" => {
                 let quote = self.selected().unwrap_or_default();
-                self.panel = Panel::Note(Draft { of: None, quote, colour: "yellow".into(), words: String::new() });
+                self.panel = Panel::Note(Box::new(Draft { of: None, quote, colour: "yellow".into(), words: String::new() }));
                 ask.focus(id("note"));
             }
             "copy" | "cite" => {
@@ -2289,7 +2289,7 @@ impl Reading {
 
     fn show_it(&mut self, mark: Mark, work: &Work) {
         if self.pictures() {
-            self.to_page(mark.pos as usize, work);
+            self.turn_to_page(mark.pos as usize, work);
         } else {
             self.go(work, move |b| async move { b.show_mark(&mark).await.map(|()| true) });
         }

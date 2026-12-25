@@ -1445,7 +1445,7 @@ impl App for Window {
     fn grabbed(&mut self, id: NodeId, x: f32, y: f32, done: bool, ask: &mut Ask) {
         let look = self.look(true);
         if let (Some(book), Some(work)) = (&mut self.reading, &self.work) {
-            book.grabbed(id, x, y, done, work, &look, ask);
+            book.grabbed(id, (x, y), done, work, &look, ask);
         }
     }
 

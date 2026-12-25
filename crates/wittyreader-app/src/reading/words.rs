@@ -237,7 +237,7 @@ impl Reading {
                 let now = Said { text: text(&words[*from..*to]), language: self.book.language(), sentence: None };
                 self.speaking = Some((page, n));
                 if !self.arranged.leaves.iter().any(|l| l.page == page) {
-                    self.to_page(page, work);
+                    self.turn_to_page(page, work);
                 }
                 self.aloud = Some(Aloud { n: number, now: Some(now.clone()), paused: false });
                 super::Asks::Speak(number, now.text, now.language)

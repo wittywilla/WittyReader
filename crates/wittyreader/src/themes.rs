@@ -42,6 +42,8 @@ pub struct Recipe {
 
 /// What a theme made here has at the start of its ID.
 const MADE: &str = "custom-";
+const BLACK: &str = "#000000";
+const WHITE: &str = "#ffffff";
 /// The least two colours have to differ for words to be read.
 const READABLE: f64 = 4.5;
 
@@ -115,6 +117,11 @@ fn differ(a: &str, b: &str) -> f64 {
     themes::contrast_ratio(a, b).unwrap_or(1.0)
 }
 
+/// Whether a page is dark: white stands out on it more than black does.
+fn is_dark(page: &str) -> bool {
+    differ(page, WHITE) > differ(page, BLACK)
+}
+
 /// A colour that can be read on every one of these: itself, or as little nearer to the words as is needed.
 fn readable(colour: &str, words: &str, on: &[&str]) -> String {
     let steps = (0..=20).map(|n| mixed(colour, words, f64::from(n) / 20.0));
@@ -124,8 +131,14 @@ fn readable(colour: &str, words: &str, on: &[&str]) -> String {
 
 /// A whole theme from what the person chose. Panels, fields and quieter words lie between the page and its words.
 fn cooked(name: &str, r: &Recipe) -> Result<ThemePackage, String> {
-    let dark = themes::is_dark(&r.page);
-    let [bg2, bg3, bg4] = [0.04, 0.08, 0.15].map(|much| mixed(&r.page, &r.words, much));
+    let dark = is_dark(&r.page);
+    // Where the words can only just be read on the page, panels move away from them instead.
+    let toward = match differ(&r.page, &r.words) {
+        plenty if plenty >= 7.0 => r.words.as_str(),
+        _ if differ(&r.words, BLACK) > differ(&r.page, BLACK) => BLACK,
+        _ => WHITE,
+    };
+    let [bg2, bg3, bg4] = [0.04, 0.08, 0.15].map(|much| mixed(&r.page, toward, much));
     let on = [r.page.as_str(), &bg2, &bg3];
     let quiet = |much: f64| readable(&mixed(&r.words, &r.page, much), &r.words, &on);
     let [danger, ok, warn] = if dark { ["#ff8a80", "#6fd08c", "#f2c14e"] } else { ["#b3261e", "#1b6e3c", "#7a5200"] };
@@ -199,7 +212,9 @@ pub fn alter(data: &Path, id: &str, what: &str, value: &str) -> Result<(String, 
             r.page = colour()?;
             // Words nobody could read any more change with the page.
             if differ(&r.page, &r.words) < READABLE {
-                r.words = if themes::is_dark(&r.page) { "#f4f4f6" } else { "#1b1b1f" }.into();
+                // Soft ones first. On every colour either white or black can be read.
+                let fits = |w: &&str| differ(&r.page, w) >= READABLE;
+                r.words = ["#f4f4f6", "#1b1b1f", WHITE, BLACK].into_iter().find(fits).unwrap_or(BLACK).into();
                 said = "The words changed too, so they can be read on this page.".into();
             }
         }

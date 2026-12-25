@@ -496,6 +496,9 @@ fn books() {
     drop(std::fs::remove_dir_all(data));
 }
 
+/// Names of screens, how wide and high they are, and whether they are a TV.
+type Sizes = &'static [(&'static str, f32, f32, bool)];
+
 /// The sizes the tour is drawn at.
 const TOUR: [(&str, f32, f32, bool); 4] =
     [("phone", 390.0, 844.0, false), ("computer", 1440.0, 900.0, false), ("wide", 2560.0, 1080.0, false), ("tv", TV.0, TV.1, true)];
@@ -537,8 +540,7 @@ fn tour() {
     s.until("the app starts", |a| a.library.is_some() && !a.trail.is_empty());
     s.app.toast = None;
 
-    let looks: [(&str, &str, f32, &[(&str, f32, f32, bool)]); 3] =
-        [("dark", "", 1.0, &TOUR), ("light", "light", 1.0, &TOUR), ("large", "", 2.0, &TOUR[..2])];
+    let looks: [(&str, &str, f32, Sizes); 3] = [("dark", "", 1.0, &TOUR), ("light", "light", 1.0, &TOUR), ("large", "", 2.0, &TOUR[..2])];
     let wear = |s: &mut Seen, theme: &str, scale: f32| {
         s.comfort.text_scale = scale;
         s.app.change(|k| (k.theme, k.matches) = (theme.into(), theme.is_empty()), &mut Ask::default());
