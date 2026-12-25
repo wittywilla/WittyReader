@@ -15,7 +15,7 @@ pub use flow::Spread;
 use crate::{
     artwork::Artwork,
     ink,
-    parts::{Draw, How, READ, Skin, id, press},
+    parts::{Draw, FINGER, How, READ, Skin, id, press},
     voice,
     work::{Done, Work, said},
 };
@@ -1436,8 +1436,13 @@ impl Reading {
 
     /// Buttons over the foot of the page. A group stays in one row where a row has room for it.
     fn strip(&self, d: &mut Draw<'_>, r: Rect, name: &str, groups: Vec<Vec<Tooth>>) {
-        let (size, gap, high) = (d.size, d.size * 0.4, d.tall(2.9));
-        let (apart, most) = (size * 0.9, r.w - size * 2.0);
+        // Large words on a narrow window would leave nothing of the page to draw on: there the signs, which have no words,
+        // stay as large as a finger, and the buttons are lower.
+        let narrow = r.w < d.size * 40.0;
+        let (size, high) = (d.size, d.tall(if narrow { 2.2 } else { 2.9 }));
+        let unit = if narrow { size.min(15.0) } else { size };
+        let sign_high = (unit * 2.9).max(FINGER);
+        let (gap, apart, most) = (unit * 0.4, unit * 0.9, r.w - unit * 2.0);
         // Each row has the buttons in it, with how far each is from the one before it and how wide it is.
         let mut rows: Vec<Vec<(&Tooth, f32, f32)>> = vec![Vec::new()];
         let mut used = 0.0;
@@ -1447,7 +1452,7 @@ impl Reading {
                 .map(|(_, label, _, sign)| match sign {
                     Sign::Words => d.wide(label),
                     Sign::Dot(_) => d.wide(label) + size,
-                    Sign::Only(..) => high,
+                    Sign::Only(..) => sign_high,
                 })
                 .collect();
             let whole: f32 = wides.iter().map(|w| w + gap).sum();
@@ -1469,16 +1474,21 @@ impl Reading {
         rows.retain(|row| !row.is_empty());
         let wide_of = |row: &Vec<(&Tooth, f32, f32)>| row.iter().map(|(_, before, w)| before + w).sum::<f32>();
         let wide = rows.iter().map(wide_of).fold(0.0, f32::max) + gap * 2.0;
-        let tall = rows.len() as f32 * (high + gap) + gap;
-        let ground = Rect::new(r.x + (r.w - wide) / 2.0, r.bottom() - tall - size * 0.6, wide, tall);
+        let high_of = |row: &Vec<(&Tooth, f32, f32)>| {
+            if row.iter().all(|((.., sign), ..)| matches!(sign, Sign::Only(..))) { sign_high } else { high }
+        };
+        let tall = rows.iter().map(|row| high_of(row) + gap).sum::<f32>() + gap;
+        let ground = Rect::new(r.x + (r.w - wide) / 2.0, r.bottom() - tall - unit * 0.6, wide, tall);
         d.surface(name, ground, d.theme.sheet);
         let mut y = ground.y + gap;
         for row in rows {
             let mut x = r.x + (r.w - wide_of(&row)) / 2.0;
+            let line = high_of(&row);
             for ((part, label, how, sign), before, wide) in row {
                 x += before;
-                let rect = Rect::new(x, y, wide, high);
-                let middle = |across: f32, x: f32| Rect::new(x, y + (high - across) / 2.0, across, across);
+                let high = if matches!(sign, Sign::Only(..)) { sign_high } else { line };
+                let rect = Rect::new(x, y + (line - high) / 2.0, wide, high);
+                let middle = |across: f32, x: f32| Rect::new(x, y + (line - across) / 2.0, across, across);
                 let (colour, dot) = match sign {
                     Sign::Words => {
                         d.button(part, name, rect, label, *how);
@@ -1493,7 +1503,7 @@ impl Reading {
                     Sign::Only(colour, across) => {
                         d.button(part, name, rect, "", *how);
                         d.called(part, label);
-                        let (w, h) = (size * across.0, size * across.1);
+                        let (w, h) = (unit * across.0, unit * across.1);
                         (*colour, Rect::new(x + (wide - w) / 2.0, middle(h, x).y, w, h))
                     }
                 };
@@ -1501,7 +1511,7 @@ impl Reading {
                 d.scene.push(&format!("{READ}/{part}/dot"), dot, None, paint);
                 x += wide;
             }
-            y += high + gap;
+            y += line + gap;
         }
     }
 

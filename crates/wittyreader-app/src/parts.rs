@@ -16,7 +16,7 @@ use witty_screens::scene as screens;
 pub const READ: &str = "read";
 
 /// The least a finger presses without missing, in points.
-const FINGER: f32 = 44.0;
+pub const FINGER: f32 = 44.0;
 
 /// What pressing a part does.
 pub fn press(part: impl Into<String>) -> Action {
