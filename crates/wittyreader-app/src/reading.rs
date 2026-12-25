@@ -1644,9 +1644,11 @@ impl Reading {
                 }
                 d.scrolls("panel/list", list(y), before);
                 let mut at = 0.0;
-                for m in marks.iter().take(ROWS) {
+                // All lines on one page or in one chapter are one drawing.
+                let drawn = |m: &Mark| marks.iter().filter(|o| o.kind == "ink" && o.chapter == m.chapter);
+                for m in marks.iter().filter(|m| m.kind != "ink" || drawn(m).next().is_some_and(|first| first.id == m.id)).take(ROWS) {
                     let words = notes::quoted(m);
-                    let mut kind = notes::called(m).to_owned();
+                    let mut kind = if m.kind == "ink" { notes::drawing(drawn(m).count()) } else { notes::called(m).to_owned() };
                     if let Some(meaning) = self.meanings.get(&m.color).filter(|w| !w.is_empty() && m.kind == "highlight") {
                         kind = format!("{kind} ({meaning})");
                     }
@@ -1667,6 +1669,8 @@ impl Reading {
                             label,
                             How { danger: part == "delete", ..How::default() },
                         );
+                        let short: String = words.chars().take(60).collect();
+                        d.called(&format!("{part}/{}", m.id), &format!("{label}: {short}"));
                         x += wide + size * 0.4;
                     }
                     at += d.tall(2.0) + size * 0.6;
@@ -2119,7 +2123,14 @@ impl Reading {
                         self.edit(mark);
                         ask.focus(id("note"));
                     }
-                    _ => self.mark(work, move |b| async move { b.remove_mark(mark.id).await.map(|()| "Deleted.".into()) }),
+                    // A drawing goes with all its lines. Undo brings them back at once.
+                    _ => self.mark(work, move |b| async move {
+                        let lines = b.marks().into_iter().filter(|m| m.kind == "ink" && m.chapter == mark.chapter).map(|m| m.id);
+                        for id in if mark.kind == "ink" { lines.collect() } else { vec![mark.id] } {
+                            b.remove_mark(id).await?;
+                        }
+                        Ok("Deleted.".into())
+                    }),
                 }
             }
             "bookmark" if self.book.keeps_marks() => {

@@ -4,6 +4,7 @@
 //! What the person wrote in their books: as one list, as Markdown to read elsewhere, and as a file that another
 //! device takes in again.
 
+use crate::pages::COLOURS;
 use jiff::{Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt::Write as _};
@@ -38,6 +39,15 @@ impl Note {
         if self.pages { format!("page {n}") } else { format!("part {n}") }
     }
 
+    /// The chapter it is in by name, where the book names one, and with that the page of a book that has pages.
+    pub fn named_place(&self) -> String {
+        match (self.heading.is_empty(), self.pages) {
+            (true, _) => self.place(),
+            (false, true) => format!("{}, {}", self.heading, self.place()),
+            (false, false) => self.heading.clone(),
+        }
+    }
+
     /// The colour of a highlight, by its name.
     pub fn colour(&self) -> &str {
         match self.mark.color.as_str() {
@@ -65,6 +75,29 @@ pub fn filtered<'n>(all: &'n [Note], asked: &BTreeMap<String, String>) -> Vec<&'
             words.split_whitespace().all(|w| text.contains(w))
         })
         .collect()
+}
+
+/// Notes as people count them. Each line of a drawing is a mark of its own, so all the lines on one page or in one
+/// chapter are one, with how many there are.
+pub fn gathered<'n>(notes: impl IntoIterator<Item = &'n Note>) -> Vec<(&'n Note, usize)> {
+    let mut out: Vec<(&Note, usize)> = Vec::new();
+    let mut drawn: BTreeMap<(&str, usize), usize> = BTreeMap::new();
+    for n in notes {
+        if n.mark.kind == "ink"
+            && let Some(at) = drawn.insert((&n.key, n.mark.chapter), out.len())
+        {
+            drawn.insert((&n.key, n.mark.chapter), at);
+            out[at].1 += 1;
+            continue;
+        }
+        out.push((n, 1));
+    }
+    out
+}
+
+/// What so many lines on one page are called.
+pub fn drawing(lines: usize) -> String {
+    if lines == 1 { "Drawing, 1 line".into() } else { format!("Drawing, {lines} lines") }
 }
 
 /// The book of some notes, in a file of them.
@@ -200,29 +233,55 @@ fn plain(words: &str) -> String {
     out
 }
 
-/// Notes as Markdown, book by book and chapter by chapter. They have to be in the order of their books.
+/// What a colour is called, and what it means to the person.
+fn coloured(colour: &str, meanings: &Meanings) -> (String, String) {
+    let named = COLOURS.iter().find(|(id, ..)| *id == colour).map_or(colour, |(_, label, _)| *label);
+    (named.to_owned(), meanings.get(colour).map(|m| m.trim().to_owned()).unwrap_or_default())
+}
+
+/// Notes as Markdown: first what the colours mean, then book by book and chapter by chapter. They have to be in the
+/// order of their books.
 pub fn markdown<'n>(notes: impl IntoIterator<Item = &'n Note>, meanings: &Meanings) -> String {
+    let all = gathered(notes);
     let mut out = String::new();
+    let used = |colour: &str| all.iter().any(|(n, _)| n.mark.kind == "highlight" && n.colour() == colour);
+    let named: Vec<(String, String)> =
+        COLOURS.iter().filter(|(id, ..)| used(id)).map(|(id, ..)| coloured(id, meanings)).filter(|(_, m)| !m.is_empty()).collect();
+    if !named.is_empty() {
+        out += "What the colors mean:\n\n";
+        for (label, meaning) in &named {
+            let _ = writeln!(out, "- {label}: {}", plain(meaning));
+        }
+        out.push('\n');
+    }
     let (mut book, mut heading) = ("", String::new());
-    for n in notes {
+    for (n, lines) in all {
         if n.key != book {
             book = &n.key;
             heading.clear();
-            let _ = write!(out, "{}# {}\n\n", if out.is_empty() { "" } else { "\n" }, plain(&n.title));
+            let _ = write!(out, "# {}\n\n", plain(&n.title));
             if !n.author.is_empty() {
                 let _ = write!(out, "{}\n\n", plain(&n.author));
             }
         }
         // A book that names no chapters is headed by where its notes are.
-        let now = if n.heading.is_empty() || n.pages { capital(&n.place()) } else { n.heading.clone() };
+        let now = if n.heading.is_empty() { capital(&n.place()) } else { n.heading.clone() };
         if now != heading {
             let _ = write!(out, "## {}\n\n", plain(&now));
             heading = now;
         }
-        let when = made(&n.mark).map(|t| format!(", {}", day(t))).unwrap_or_default();
-        let meaning = meanings.get(n.colour()).filter(|m| !m.is_empty() && n.mark.kind == "highlight");
-        let meaning = meaning.map(|m| format!(" ({})", plain(m))).unwrap_or_default();
-        let _ = write!(out, "**{}**{meaning}, {}{when}\n\n", called(&n.mark), n.place());
+        let mut about = Vec::new();
+        if n.mark.kind == "highlight" {
+            let (label, meaning) = coloured(n.colour(), meanings);
+            about.push(if meaning.is_empty() { label.to_lowercase() } else { format!("{} ({})", label.to_lowercase(), plain(&meaning)) });
+        }
+        if !n.heading.is_empty() {
+            about.push(n.place());
+        }
+        about.extend(made(&n.mark).map(day));
+        let kind = if n.mark.kind == "ink" { drawing(lines) } else { called(&n.mark).to_owned() };
+        let about: String = about.iter().map(|w| format!(", {w}")).collect();
+        let _ = write!(out, "**{kind}**{about}\n\n");
         if !n.mark.quote.trim().is_empty() && n.mark.kind != "ink" {
             let _ = write!(out, "> {}\n\n", plain(&n.mark.quote));
         }
@@ -258,9 +317,24 @@ mod tests {
     fn markdown_says_each_book_once_and_keeps_words_plain() {
         let meanings = Meanings::from([("yellow".to_owned(), "To come back to".to_owned())]);
         let out = markdown(&[note("highlight", "a *star*", ""), note("highlight", "b", "mine")], &meanings);
-        assert_eq!(out.matches("\n# A made-up book").count() + usize::from(out.starts_with("# A made-up book")), 1);
-        assert_eq!(out.matches("## The lamp").count(), 1);
-        assert!(out.contains("> a \\*star\\*") && out.contains("**Note** (To come back to), part 1") && out.contains("mine"));
+        assert!(out.starts_with("What the colors mean:\n\n- Yellow: To come back to\n\n# A made-up book\n"), "{out}");
+        assert_eq!((out.matches("# A made-up book").count(), out.matches("## The lamp").count()), (1, 1));
+        assert!(out.contains("> a \\*star\\*") && out.contains("**Note**, yellow (To come back to), part 1") && out.contains("mine"));
+    }
+
+    #[test]
+    fn the_lines_of_a_drawing_are_one_note_and_pages_have_their_chapter() {
+        let on = |page: usize| {
+            let mut n = Note { pages: true, ..note("ink", "Page 1", "") };
+            n.mark.chapter = page;
+            n
+        };
+        let all = [on(0), on(0), note("highlight", "a", ""), on(0), on(4)];
+        assert_eq!(gathered(&all).iter().map(|(_, lines)| *lines).collect::<Vec<_>>(), [3, 1, 1]);
+        let out = markdown(&all, &Meanings::new());
+        assert!(out.contains("**Drawing, 3 lines**, page 1") && out.contains("**Drawing, 1 line**, page 5"), "{out}");
+        assert!(out.contains("**Highlight**, yellow, part 1") && !out.contains("What the colors mean"));
+        assert_eq!(on(4).named_place(), "The lamp, page 5");
     }
 
     #[test]

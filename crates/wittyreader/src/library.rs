@@ -96,8 +96,30 @@ pub struct Shelf {
     pub far: Far,
     /// The voices of this device, once they were asked for.
     pub voices: Vec<Voice>,
-    /// What the app takes up on this device: its copies from a server, and all else it keeps, in bytes.
-    pub storage: (u64, u64),
+    /// What takes up space on this device.
+    pub storage: Storage,
+}
+
+/// What takes up space on this device, in bytes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Storage {
+    /// The person's own files, which the app only reads.
+    pub books: u64,
+    /// The copies from their servers.
+    pub copies: u64,
+    /// Their notes, places and settings.
+    pub notes: u64,
+    /// Covers and pages that were made ready.
+    pub covers: u64,
+    /// Themes, dictionaries and what the app writes down for when something goes wrong.
+    pub other: u64,
+}
+
+impl Storage {
+    /// What the app itself takes: all but the person's own files.
+    pub fn own(&self) -> u64 {
+        self.copies + self.notes + self.covers + self.other
+    }
 }
 
 /// A voice of the system.
@@ -310,6 +332,12 @@ fn taken(folder: &Path, deep: usize) -> u64 {
         _ => 0,
     })
     .sum()
+}
+
+/// How many bytes the modules' own copies of covers and pages take: what is in their folders named `cache`.
+fn made_ready(data: &Path) -> u64 {
+    let modules = std::fs::read_dir(data.join("modules")).into_iter().flatten().flatten();
+    modules.map(|m| taken(&m.path().join("module").join("cache"), 6)).sum()
 }
 
 fn said(p: &Problem) -> String {
@@ -656,6 +684,9 @@ impl Library {
             ..Shown::default()
         }));
         self.once(&mut books);
+        let copied: HashSet<&Path> = kept.copies.iter().map(|c| c.file.as_path()).collect();
+        let own = books.iter().filter(|b| !b.missing && !copied.contains(b.file.as_path()));
+        let taken_by_books: u64 = own.filter_map(|b| std::fs::metadata(&b.file).ok()).map(|m| m.len()).sum();
         Shelf {
             books,
             folders: self.folders(),
@@ -667,8 +698,14 @@ impl Library {
             far: self.far(),
             voices: Vec::new(),
             storage: {
-                let copies: u64 = kept.copies.iter().filter_map(|c| std::fs::metadata(&c.file).ok()).map(|m| m.len()).sum();
-                (copies, taken(self.0.reader.data(), 6).saturating_sub(copies))
+                let size = |f: &Path| std::fs::metadata(f).map_or(0, |m| m.len());
+                let data = self.0.reader.data();
+                let copies: u64 = kept.copies.iter().map(|c| size(&c.file)).sum();
+                let covers = made_ready(data);
+                let modules = taken(&data.join("modules"), 8).saturating_sub(covers);
+                let notes = modules + taken(&data.join("books"), 1) + size(&data.join("reader.json"));
+                let all = taken(data, 9);
+                Storage { books: taken_by_books, copies, notes, covers, other: all.saturating_sub(copies + covers + notes) }
             },
             kept,
         }
@@ -858,9 +895,9 @@ impl Library {
         out
     }
 
-    /// The notes of one book or of every book, as a file that another device takes in.
-    pub async fn backup(&self, only: Option<&str>) -> Result<Vec<u8>, String> {
-        let (notes, books) = (self.read_notes(only).await, self.shelf().await.books);
+    /// Notes as a file that another device takes in. They have to be in the order of their books.
+    pub async fn backup(&self, notes: Vec<Note>) -> Result<Vec<u8>, String> {
+        let books = self.shelf().await.books;
         let mut out: Vec<Of> = Vec::new();
         let mut last = String::new();
         for n in notes {

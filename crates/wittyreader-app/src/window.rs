@@ -485,6 +485,21 @@ impl Window {
         ask.refresh();
     }
 
+    /// Wears a theme of the person's that is new or was changed. An empty ID is the Look's own.
+    fn wear_own(&mut self, id: String, ask: &mut Ask) {
+        self.shelf.themes = themes::all(&self.data);
+        // It may look other than before under the same name.
+        self.themed = None;
+        self.change(
+            |k| {
+                // A theme that is chosen is worn, whatever the system is set to.
+                k.matches &= id.is_empty();
+                k.theme = id;
+            },
+            ask,
+        );
+    }
+
     /// Has a file or files chosen, one of the app's own dialogs.
     fn choose(&self, title: &str) -> rfd::FileDialog {
         rfd::FileDialog::new().set_title(title)
@@ -544,31 +559,29 @@ impl Window {
                     self.say(format!("The folder can't be opened: {e}"), true, ask);
                 }
             }
-            "exportNotes" | "exportBook" | "exportBookFile" | "backup" => {
-                let one = matches!(op, "exportBook" | "exportBookFile");
+            "exportNotes" | "exportNotesFile" | "exportBook" | "exportBookFile" | "backup" => {
+                let one = op.starts_with("exportBook");
                 let only = book.as_ref().map(|b| b.key.clone()).filter(|_| one);
                 let name = book.as_ref().filter(|_| one).map_or("Notes".to_owned(), |b| format!("{} notes", file_name(&b.title)));
                 // What the page of notes shows is what is written out.
-                let asked = self.trail.last().filter(|_| op == "exportNotes").map(|e| pages::split(&e.route).1).unwrap_or_default();
+                let shows = matches!(op, "exportNotes" | "exportNotesFile");
+                let asked = self.trail.last().filter(|_| shows).map(|e| pages::split(&e.route).1).unwrap_or_default();
                 let meanings = self.shelf.kept.meanings.clone();
-                let file = matches!(op, "backup" | "exportBookFile");
+                let file = !matches!(op, "exportNotes" | "exportBook");
                 if let Some(work) = &self.work {
                     work.start(async move {
-                        if file {
-                            return match library.backup(only.as_deref()).await {
-                                Ok(bytes) => {
-                                    let name = if only.is_some() { format!("{name}.json") } else { "WittyReader notes.json".into() };
-                                    Done::Save(name, bytes)
-                                }
-                                Err(e) => Done::Say(Err(e)),
-                            };
-                        }
                         let all = library.read_notes(only.as_deref()).await;
                         let shown = notes::filtered(&all, &asked);
                         if shown.is_empty() {
-                            return Done::Say(Ok("There are no notes to export yet.".into()));
+                            return Done::Say(Ok("There are no notes to save.".into()));
                         }
-                        Done::Save(format!("{name}.md"), notes::markdown(shown, &meanings).into_bytes())
+                        if !file {
+                            return Done::Save(format!("{name}.md"), notes::markdown(shown, &meanings).into_bytes());
+                        }
+                        match library.backup(shown.into_iter().cloned().collect()).await {
+                            Ok(bytes) => Done::Save(format!("{name}.json"), bytes),
+                            Err(e) => Done::Say(Err(e)),
+                        }
                     });
                 }
             }
@@ -593,13 +606,57 @@ impl Window {
                 let Some(file) = self.choose("Bring in a theme").add_filter("Themes", &["zip"]).pick_file() else { return };
                 match themes::bring(&self.data, &file) {
                     Ok(id) => {
-                        self.shelf.themes = themes::all(&self.data);
-                        // Its look may be an older one's of the same name.
-                        self.themed = None;
-                        self.change(|k| k.theme = id, ask);
+                        self.wear_own(id, ask);
                         self.say("The app wears it now.", false, ask);
                     }
                     Err(e) => self.say(e, true, ask),
+                }
+            }
+            "makeTheme" => match themes::begin(&self.data, &self.theme) {
+                Ok(id) => {
+                    self.wear_own(id, ask);
+                    self.go(pages::THEME, ask);
+                }
+                Err(e) => self.say(e, true, ask),
+            },
+            "exportTheme" => {
+                if let (Some((name, bytes)), Some(work)) = (themes::packed(&self.data, &self.shelf.kept.theme), &self.work) {
+                    work.start(async move { Done::Save(format!("{}.zip", file_name(&name)), bytes) });
+                }
+            }
+            "removeTheme" => {
+                let id = self.shelf.kept.theme.clone();
+                match themes::remove(&self.data, &id) {
+                    Ok(()) => {
+                        self.wear_own(String::new(), ask);
+                        self.back(ask);
+                        self.say("The theme is deleted.", false, ask);
+                    }
+                    Err(e) => self.say(e, true, ask),
+                }
+            }
+            "dropCopies" => work(self, Box::pin(async move { library.drop_every_copy().map(|()| "The copies are deleted.".into()) })),
+            "set" if given("name") == "server" => {
+                let id = given("value");
+                self.far(|l| async move {
+                    l.far_use(&id).await;
+                    l.far_look("", "").await;
+                });
+            }
+            "set" if given("name").starts_with("theme-") => {
+                let (name, id) = (given("name"), self.shelf.kept.theme.clone());
+                match themes::alter(&self.data, &id, &name["theme-".len()..], &given("value")) {
+                    Ok((id, said)) => {
+                        self.wear_own(id, ask);
+                        if !said.is_empty() {
+                            self.say(said, false, ask);
+                        }
+                    }
+                    Err(e) => {
+                        // What was typed or chosen isn't kept: the page shows what is.
+                        self.trail.iter_mut().for_each(Entry::stale);
+                        self.say(e, true, ask);
+                    }
                 }
             }
             "set" => {
@@ -652,13 +709,6 @@ impl Window {
             "serverPair" => self.far(|l| async move { l.far_pair().await }),
             "serverCancel" => library.far_cancel(),
             "serverAdd" => library.far_add(),
-            "serverUse" => {
-                let id = given("id");
-                self.far(|l| async move {
-                    l.far_use(&id).await;
-                    l.far_look("", "").await;
-                });
-            }
             "serverMore" => self.far(|l| async move { l.far_more().await }),
             "serverLeave" => work(self, Box::pin(async move { library.far_leave().await })),
             "serverSync" => work(
@@ -1308,9 +1358,6 @@ impl App for Window {
         let page = self.page()?;
         if page.is_asking() {
             return None;
-        }
-        if let Some(to) = clears(scene, from, direction) {
-            return Some(to);
         }
         let Some(chrome) = self.chrome.as_ref().filter(|c| c.is_shown()) else {
             return page.next(scene, from, direction);
