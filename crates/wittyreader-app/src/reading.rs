@@ -408,6 +408,9 @@ impl Reading {
     fn legend(&self) -> Option<&'static str> {
         use witty_shell::Hand;
         match self.held {
+            _ if self.tv && self.bars => {
+                Some("Left and right go along the menu · Down goes on, to the page in the end · Back returns to the page")
+            }
             _ if self.afar && self.flows() == Layout::Scroll && !self.pictures() => {
                 Some("Up and down move the page · OK opens the menu · Back closes the book")
             }
@@ -1219,7 +1222,7 @@ impl Reading {
         let left = r.x + back + gap * 4.0;
         let most = x - gap * 3.0 - left;
         let style = d.theme.strong(size, d.theme.text).lines(1).centered();
-        let wide = d.measure(self.book.title(), &style, most.max(1.0)).0.ceil() + 2.0;
+        let wide = d.measure(self.book.title(), &style, if self.tv { 10_000.0 } else { most.max(1.0) }).0.ceil() + 2.0;
         let middle = r.x + (r.w - wide) / 2.0;
         let title = if middle >= left && middle + wide <= left + most {
             Rect::new(middle, r.y, wide, r.h)
