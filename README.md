@@ -20,7 +20,7 @@ It's a standalone app for Windows, macOS and Linux, not a server module. It's pa
 - **Contents, search, bookmarks, footnotes over the page, and a zoom** or text size.
 - **One page, two, or scrolling**; page colors, brightness and warmth; how PDFs and comics fit and which side they are read from.
 - **Time left**, from your own reading pace.
-- **Highlights and notes** in books, with quotes you can copy with their source, and a **pen** with pressure in books, PDFs and comics. **Undo and redo** for all of them.
+- **Highlights and notes** in books and PDFs, with quotes you can copy with their source, and a **pen** with pressure in books, PDFs and comics. **Undo and redo** for all of them.
 - **Read aloud** in your system's own voices, a sentence at a time, at your speed.
 - **Look up a word** on your device. An English dictionary comes with the app.
 

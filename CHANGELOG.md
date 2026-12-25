@@ -29,7 +29,7 @@ What changed in WittyReader, newest first. What changed before it had a reposito
   same ZIP the app brings in.
 - **Space used** in Settings: books, copies, notes and covers, with one button that deletes every copy.
 - **A book's own look:** its pictures and drawings show in the text, and where it brings fonts you can read it in them.
-- **PDFs:** the app can highlight words and read pages aloud. It waits for a PDF module that gives the words in the form the SDK reads.
+- **PDFs:** words can be chosen, copied, highlighted and read aloud, as in books.
 - **Several servers**, up to eight, with a menu to choose one, a code a phone can scan, and plain words when one can't be reached.
 - **A backup of every note in one file**, which brings them back on another device to the same books, whatever
   their files are called, never twice and never over words of yours.
@@ -40,7 +40,7 @@ What changed in WittyReader, newest first. What changed before it had a reposito
 - **Look up a word** on your device, by its base form too. An English dictionary comes with the app: the
   [Open English Wordnet](https://en-word.net) 2026, under CC BY 4.0.
 - **Every part's license** can be read in About WittyReader.
-- **Gone:** the web app, as a server's own pages read books in a browser. **Not there yet:** highlights and reading aloud in PDFs.
+- **Gone:** the web app, as a server's own pages read books in a browser.
 - The library of the older app isn't taken over: add your files again. Its notes can't be brought in.
 
 ## 0.2.0 (not released yet)

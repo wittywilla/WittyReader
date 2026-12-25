@@ -692,7 +692,18 @@ fn tour() {
         s.open(&files[9]);
         s.draw(&named("46-pdf"), sizes);
         let words = s.app.reading.as_ref().expect("open").book().clone();
-        println!("words of a PDF's page: {:?}", runtime.block_on(words.words(0)).map(|w| w.len()));
+        assert!(runtime.block_on(words.words(0)).is_ok_and(|w| !w.is_empty()), "a PDF gives its words");
+        // Some of them are marked, and the mark is taken back.
+        s.scene((1280.0, 800.0), false);
+        s.pump(10);
+        s.scene((1280.0, 800.0), false);
+        let (_, places) = s.seen();
+        s.stroke(places[12], places[17]);
+        s.press("colour/yellow");
+        s.marked(1, "words of a PDF are marked");
+        s.draw(&named("46-pdf-marked"), &sizes[..2]);
+        s.press("undo");
+        s.marked(0, "and the mark is taken back");
         s.press("close");
         s.open(&files[11]);
         s.draw(&named("47-comic"), sizes);

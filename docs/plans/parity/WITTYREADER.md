@@ -35,11 +35,11 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | Where you stopped | Every book opens where it was left | done |
 | Contents | Jump to a chapter or a page | done |
 | Search in a book | Finds words and goes to them | done |
-| Highlights and notes | In colours, with words of your own | done in books. PDF words: built in the app, blocked (WittyPDF 6ca504d does not match SDK 90faabd) |
+| Highlights and notes | In colours, with words of your own | done: in books and in PDFs that have words |
 | Bookmarks | Mark a page and go back to it | done |
 | Pen | Drawing on a page, with pressure | done: books, PDFs and comics, with six colors, three widths and four strengths, kept for each tool. A tilted pen draws as an upright one. A comic whose pages take the module more than 20 seconds to measure can't be drawn on |
 | Citations | Copy a quote with where it is from | done |
-| Reading aloud | The system's voice reads the page | done in books: a sentence at a time, marked. PDFs: built, blocked like highlights |
+| Reading aloud | The system's voice reads the page | done: a sentence at a time, marked. In PDFs built, and not yet listened to |
 | Dictionary | Looked a word up online, only when turned on | part: looks a word and its base form up on the device, never online. An English one comes with the app |
 | Reader settings | Each module's own settings, in Settings | done: letters, margins and space between lines are set once for every module, and each module's own settings are there too |
 | Finished | A book read to its end says so | done |

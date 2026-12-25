@@ -1102,7 +1102,7 @@ impl Reading {
         {
             if over.h > 0.0 {
                 let paint = Paint::Box { fill: Fill::Solid(self.ground(a)), radius: 0.0, border: None };
-                scene.push(&format!("{READ}/cover/{n}"), over, None, paint);
+                scene.push(&format!("{READ}/light/{n}"), over, None, paint);
             }
         }
 
