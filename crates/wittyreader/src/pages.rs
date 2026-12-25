@@ -1090,6 +1090,7 @@ impl Data<'_> {
     /// What takes up space, and what can be done about it.
     fn storage(&self) -> Vec<Item> {
         let s = &self.shelf.storage;
+        let go = |to: &str| Some(Action::navigate(to));
         let sized = |id: &str, icon: &str, title: &str, words: &str, bytes: u64, action: Option<Action>| Item {
             trailing: size(bytes),
             ..line(id, icon, title, words, action)
@@ -1098,7 +1099,8 @@ impl Data<'_> {
         let count = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
         let mine = self.shelf.books.iter().filter(|b| !b.missing && !self.shelf.kept.copies.iter().any(|c| c.file == b.file)).count();
         let question = "Delete every copy from your servers? The books stay on the servers, and your notes and places stay here.";
-        let drop = (copies > 0).then(|| asked(command("dropCopies"), question.into()));
+        // Without any, the way to the server they would come from.
+        let drop = if copies > 0 { Some(asked(command("dropCopies"), question.into())) } else { go(SERVER) };
         let held = if copies == 0 {
             "Books you keep for later".to_owned()
         } else {
@@ -1106,11 +1108,11 @@ impl Data<'_> {
         };
         let whose = format!("{}, never deleted by the app", count(mine, "file", "files"));
         vec![
-            sized("books", "book", "Your books", &whose, s.books, None),
+            sized("books", "book", "Your books", &whose, s.books, go("/page/wittyreader-folders")),
             sized("copies", "download", "Copies from your servers", &held, s.copies, drop),
-            sized("notes", "list", "Notes, places and settings", "Back them up from Notes or Settings", s.notes, None),
+            sized("notes", "list", "Notes, places and settings", "Back them up from Notes or Settings", s.notes, go(NOTES)),
             sized("covers", "grid", "Covers and pages kept ready", "Old ones go by themselves", s.covers, None),
-            sized("other", "settings", "Themes, dictionaries and logs", "", s.other, None),
+            sized("other", "settings", "Themes, dictionaries and logs", "", s.other, go("/page/wittyreader-look")),
         ]
     }
 
