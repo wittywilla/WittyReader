@@ -941,20 +941,18 @@ impl Library {
             let mut have = app.marks(item).await.map_err(|p| said(&p))?;
             self.recall(file, &of.notes);
             for m in of.notes {
-                match notes::joined(&have, &m) {
-                    Joined::New => {}
-                    Joined::There => {
-                        there += 1;
-                        continue;
-                    }
-                    // The same mark with words where this one has none: it takes the words.
-                    Joined::Fuller(id) => {
-                        app.remove_mark(item, id).await.map_err(|p| said(&p))?;
-                        have.retain(|h| h.id != id);
-                    }
+                let how = notes::joined(&have, &m);
+                if how == Joined::There {
+                    there += 1;
+                    continue;
                 }
                 have.push(app.add_mark(item, &m).await.map_err(|p| said(&p))?);
                 added += 1;
+                // The one without words goes only once the one with words is there.
+                if let Joined::Fuller(id) = how {
+                    app.remove_mark(item, id).await.map_err(|p| said(&p))?;
+                    have.retain(|h| h.id != id);
+                }
             }
             self.remember(file, *module, item, have);
         }

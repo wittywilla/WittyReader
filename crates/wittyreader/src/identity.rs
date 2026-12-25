@@ -174,7 +174,9 @@ pub struct Settled {
 pub fn settle(record: &Record, have: &[Mark]) -> Settled {
     let change = |h: &Mark| {
         let m = record.marks.iter().find(|m| same(m, h))?;
-        (m.note != h.note || m.color != h.color).then(|| (h.id, m.clone()))
+        // Words are never replaced by none: they may have been brought in since.
+        let loses = m.note.trim().is_empty() && !h.note.trim().is_empty();
+        (!loses && (m.note != h.note || m.color != h.color)).then(|| (h.id, m.clone()))
     };
     Settled {
         add: record.marks.iter().filter(|m| !has(have, m)).cloned().collect(),
@@ -228,6 +230,13 @@ mod tests {
         r.saw(vec![mark(2, "a door", "new"), mark(3, "a lamp", "")]);
         assert!(r.gone.is_empty());
         assert_eq!(settle(&r, &second).remove, [0_i64; 0]);
+    }
+
+    #[test]
+    fn words_are_never_replaced_by_none() {
+        let mut r = Record::default();
+        r.saw(vec![mark(1, "a lamp", "")]);
+        assert_eq!(settle(&r, &[mark(4, "a lamp", "brought in")]), Settled::default());
     }
 
     #[test]
