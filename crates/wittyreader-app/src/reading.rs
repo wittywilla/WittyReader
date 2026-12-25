@@ -408,9 +408,7 @@ impl Reading {
     fn legend(&self) -> Option<&'static str> {
         use witty_shell::Hand;
         match self.held {
-            _ if self.tv && self.bars => {
-                Some("Left and right go along the menu · Down goes on, to the page in the end · Back returns to the page")
-            }
+            _ if self.tv && self.bars => Some("Left and right go along the menu · Back returns to the page"),
             _ if self.afar && self.flows() == Layout::Scroll && !self.pictures() => {
                 Some("Up and down move the page · OK opens the menu · Back closes the book")
             }

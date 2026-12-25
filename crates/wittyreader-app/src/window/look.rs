@@ -175,8 +175,12 @@ impl Seen {
         assert_eq!(self.arrow(Direction::Down, Event::Down), Some(parts::id("seek")), "{name}: down goes to the foot");
         assert_eq!(self.arrow(Direction::Down, Event::Down), page, "{name}: and down again to the page");
         assert!(!shown(self), "{name}: which has the screen to itself again");
-        self.press("next");
+        let mut ask = Ask::default();
+        self.app.act(Action::Control { node: parts::READ.into(), part: "next".into() }, &mut ask);
+        self.focus = ask.focusing();
         assert_eq!(self.focus, Some(parts::id("contents")), "{name}: OK brings the bar back too");
+        let scene = self.scene(TV, true);
+        self.app.focused(&scene, parts::id("contents"));
         assert!(self.app.back(&mut Ask::default()) && self.app.reading.is_some(), "{name}: back leaves the bars first");
     }
 
