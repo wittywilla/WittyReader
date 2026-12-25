@@ -2240,6 +2240,7 @@ impl Reading {
 
     fn note(&mut self, what: &str, work: &Work, ask: &mut Ask) -> Asks {
         let Panel::Note(note) = self.panel.clone() else { return Asks::Nothing };
+        let note = *note;
         if what == "note-cite" {
             let at = note.of.as_ref().map_or(self.book.place().0, |m| m.pos);
             ask.copy(self.cites(&note.quote, at));
