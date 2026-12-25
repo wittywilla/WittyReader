@@ -8,21 +8,22 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 
 | Feature | What it does | State |
 | --- | --- | --- |
-| Add books | A button, Ctrl+O and a page to choose files | done |
+| Add books | A button, Ctrl+O and a page to choose files | done: one file that is chosen opens straight away |
 | Drop | Files dropped anywhere on the window are added | done |
 | Open with | A file handed over by the system opens straight away; several are added | done |
 | File types | EPUB, PDF and CBZ | done |
-| Continue reading | The book read last, with how far, at the top | done |
+| Continue reading | The book read last, with how far, at the top | done: large, with its own "Continue" button; the others that were begun follow it |
 | Search | By title and author | done |
 | Filter | Books, PDFs or comics | done |
 | Sort | Recently read, recently added, title, author | done |
-| Shelf | Books by series and by author | done |
-| A book's page | Read or continue, export its notes, remove it, and its notes below | done |
+| Shelf | Books by series and by author | done: under "Browse" |
+| A book's page | Read or continue, export its notes, remove it, and its notes below | done: who wrote it, its place in its series and how far it is read at the top; the file and the notes in two columns |
 | Covers and titles | From the file: EPUB metadata, a PDF's first page, ComicInfo.xml | done: from the module, for a file added by itself and for one in a folder; the file name only when the book has no title |
 | Made-up cover | A book without a cover gets one with its title | done: drawn from its title and author, in the colours of the look |
 | No doubles | The same file added again is the same book | done: by what is in the file, so a copy, a renamed and a moved file are one book |
 | Own copy | The app copied each file into its data folder | gone: files stay where they are, and folders can be added |
-| Empty library | Says how to begin | done |
+| Empty library | Says how to begin | done: it is the start page (see First start) |
+| A file that can't be opened | A message | done: a page that says what is wrong (locked, protected, damaged, too large, not there, not a book) and offers the ways on |
 
 ## Reading
 
@@ -63,15 +64,15 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | Themes | 15 sets of colours, or the Look's own | done |
 | Match this device | Dark or light, as the system is | done |
 | Imported themes | A ZIP that sets variables only | done |
-| First start | Asks which Look and theme | done |
+| First start | Asks which Look and theme | done: one page says what the app does and offers "Open a book", "Add a folder" and "Connect to a server", with the Look and theme beside them. It stays until there is a book |
 
 ## The app
 
 | Feature | What it does | State |
 | --- | --- | --- |
 | One window | A second start hands its files to the first | done |
-| Keyboard | Everything can be done with keys; Esc goes back | done |
-| Screen readers | Everything has a name and a role | done |
+| Keyboard | Everything can be done with keys; Esc goes back | done: the picture tour also walks every page with the arrows alone and fails when something can't be reached |
+| Screen readers | Everything has a name and a role | done: the tour fails when a button has no name. Not tried with a real screen reader |
 | Links | Only web and mail links leave the app | done |
 | Private | Nothing is uploaded unless a server is connected, and it works with no network | done |
 | Connect to a server | Reads the books of a WittyMediaServer the person adds | done: by a code, with copies to read away from it and the place kept on both sides. Notes aren't sent to it. Tried on Windows against a real server: sign-in, lists, copies, place both ways, server away, sign-out |
@@ -97,3 +98,11 @@ as said), **to do**, and **gone** (left out on purpose, as said).
 | A moved book | Keeps its place and notes | done |
 | Several servers | Up to eight | done: not yet tried with two servers |
 | The book's own letters | A book's fonts | done: offered while the open book brings some; fonts an EPUB scrambles aren't read |
+| Wide windows | Pages stand in the middle, and two groups beside each other | done: also two pages of words, which stay together in the middle |
+| Panels | Contents, search, notes and display stand beside the page | done: over it where the window is too narrow; opening one moves focus into it, at the chapter that is being read |
+
+## Looking at every page
+
+`packaging/pictures/books.py` makes a shelf of made-up books, and the ignored test `tour` draws every page with them, at the
+size of a phone, a computer, a very wide screen and a TV, in a dark and a light look and with letters twice as large.
+`packaging/pictures/sheet.py` puts the pictures of a page on one sheet. No window opens and no server is asked.

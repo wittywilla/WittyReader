@@ -7,6 +7,11 @@ What changed in WittyReader, newest first. What changed before it had a reposito
 
 - **A new app, written in Rust.** There is no browser inside any more: the window, the text and the pages are drawn by the same
   crates as WittyMediaClient, and look the same on Windows, macOS and Linux. Nothing has to be installed beside it.
+- **A start page** that says what the app does and offers three ways to begin: open a book, add a folder, or connect to a server.
+- **The book you read last comes first**, with a button to go on. Pages stand in the middle of wide windows, with two columns where
+  there are two groups.
+- **When a file can't be opened, a page says why in plain words**, such as a locked PDF or a damaged book, and what you can do.
+- **Contents, search, notes and display stand beside the page**, not over it, where there is room. The contents show where you are.
 - **Your files stay where they are.** The app no longer copies them. Add files, or a **folder** it keeps looking through.
 - **The reader modules of the server read your books**, the very same programs, with your notes kept in the same form.
 - **Zoom** in PDFs and comics, and a **text size** for books.

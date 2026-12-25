@@ -260,14 +260,14 @@ impl<'a> Draw<'a> {
 
     /// A row of a list: a title, and a line under it. It gives how high it is.
     pub fn row(&mut self, part: &str, rect: Rect, title: &str, under: &str, mark: Option<Rgba>) -> f32 {
-        let (size, edge) = (self.size, self.size * 0.7);
+        let (size, edge, over) = (self.size, self.size * 0.55, self.size * 0.7);
         let start = rect.x + edge + if mark.is_some() { size * 0.8 } else { 0.0 };
         let wide = rect.right() - edge - start;
         let (one, two) =
             (self.theme.strong(size, self.theme.text).lines(3), TextStyle::new(size * 0.9, self.theme.text_secondary).lines(4));
         let first = self.measure(title, &one, wide).1;
         let second = if under.is_empty() { 0.0 } else { self.measure(under, &two, wide).1 + 2.0 };
-        let high = first + second + edge * 1.4;
+        let high = first + second + over * 2.0;
         let whole = Rect::new(rect.x, rect.y, rect.w, high);
         let focus = self.focus("list");
         let node = self.scene.push(&Self::key(part), whole, self.scroller, Paint::None);
@@ -276,7 +276,7 @@ impl<'a> Draw<'a> {
         node.access = Some(Access::new(Role::Button, said));
         self.states(part, whole, self.theme.row, self.theme.hover);
         if let Some(colour) = mark {
-            let bar = Rect::new(rect.x + edge, rect.y + edge * 0.7, 4.0, first + second);
+            let bar = Rect::new(rect.x + edge, rect.y + over, 4.0, first + second);
             self.scene.push(
                 &format!("{READ}/{part}/mark"),
                 bar,
@@ -284,7 +284,7 @@ impl<'a> Draw<'a> {
                 Paint::Box { fill: Fill::Solid(colour), radius: 2.0, border: None },
             );
         }
-        let y = rect.y + edge * 0.7;
+        let y = rect.y + over;
         self.scene.push(
             &format!("{READ}/{part}/title"),
             Rect::new(start, y, wide, first),

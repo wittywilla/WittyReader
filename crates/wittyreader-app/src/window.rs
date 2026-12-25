@@ -124,6 +124,15 @@ fn centred(mut room: Space, widest: f32) -> Space {
     room
 }
 
+/// The room for a page that fits in the window with much to spare: it begins lower, nearer to the middle.
+fn lowered(room: &Space, scene: &Scene) -> Option<Space> {
+    let end = scene.nodes.iter().filter(|n| n.scroller.is_some()).map(|n| n.rect.bottom()).fold(0.0, f32::max);
+    let over = room.size.1 - room.insets.bottom - end;
+    let mut room = room.clone();
+    room.insets.top += (over * 0.3).round();
+    (over > 0.0).then_some(room)
+}
+
 fn against(direction: Direction) -> Option<Direction> {
     Some(match direction {
         Direction::Up => Direction::Down,
@@ -1163,6 +1172,11 @@ impl Window {
         let room = self.chrome.as_ref().map_or_else(|| all.clone(), |c| c.page_space(page.document()));
         let room = centred(room, pages::widest(&self.shelf, &e.route));
         let mut scene = page.scene(&room, before, text);
+        let short = pages::is_short(&self.shelf, &e.route).then(|| lowered(&room, &scene)).flatten();
+        let room = short.unwrap_or(room);
+        if pages::is_short(&self.shelf, &e.route) {
+            scene = page.scene(&room, before, text);
+        }
         // Lists that are nearly seen to their end go on. Filling one may show the end of the next.
         for _ in 0..4 {
             let mut wanted: Vec<String> = page.wanted().map(str::to_owned).collect();
@@ -1247,8 +1261,8 @@ impl App for Window {
     }
 
     fn next(&self, scene: &Scene, from: NodeId, direction: Direction) -> Option<NodeId> {
-        if self.reading.is_some() {
-            return None;
+        if let Some(book) = &self.reading {
+            return book.next(scene, from, direction);
         }
         let page = self.page()?;
         if page.is_asking() {

@@ -30,7 +30,7 @@ use witty_app::BookStyle;
 use witty_app::{Book, Hit, Look, Mark, Sentence, Stroke, Tool, Turn};
 use witty_page::Measure;
 use witty_paint::Text;
-use witty_scene::{Access, Direction, Fill, NodeId, Paint, Range, Rect, Rgba, Role, Scene, TextStyle, When};
+use witty_scene::{Access, Direction, Fill, NodeId, Paint, Range, Rect, Rgba, Role, Scene, TextStyle, When, spatial};
 use witty_screens::PropsExt;
 use witty_shell::{Ask, Event, Key, NamedKey, Viewport};
 use wittyreader::{
@@ -196,6 +196,9 @@ pub struct Reading {
     room: Rect,
     /// The open panel lies over the page: there is no room for both.
     covers: bool,
+    /// What takes focus in the row of buttons that lies over the page, and in the panel.
+    strip: Vec<NodeId>,
+    beside: Vec<NodeId>,
     zoom: f32,
     pan: (f32, f32),
     /// How high the window was when the pages were last laid out.
@@ -336,6 +339,8 @@ impl Reading {
             area: Rect::default(),
             room: Rect::default(),
             covers: false,
+            strip: Vec::new(),
+            beside: Vec::new(),
             zoom: 1.0,
             pan: (0.0, 0.0),
             high: 0.0,
@@ -994,7 +999,8 @@ impl Reading {
         // The page itself is held: a tap turns it, and a line is drawn or words are chosen on it.
         let focus = d.focus("");
         let node = d.scene.push(&format!("{READ}/page"), self.room, None, Paint::None);
-        (node.focus, node.action) = (Some(focus), Some(press("next")));
+        // Under a panel that covers it, it can't be gone to.
+        (node.focus, node.action) = (Some(focus).filter(|_| !self.covers), Some(press("next")));
         node.access = Some(Access::new(Role::Main, format!("{}. {}. Return turns the page.", title, self.told())));
         // The page has focus while it is read. A ring around all of the window would only be in the way, so a
         // short line at its head says so.
@@ -1005,7 +1011,7 @@ impl Reading {
         for (n, (rect, action, words)) in stops.into_iter().filter(|(r, ..)| r.intersect(&self.area).h > 1.0).enumerate() {
             let focus = d.focus("");
             let node = d.scene.push(&format!("{READ}/link/{n}"), rect, None, Paint::None);
-            if self.hand.is_none() {
+            if self.hand.is_none() && !self.covers {
                 (node.focus, node.action) = (Some(focus), Some(press(format!("link/{n}"))));
             }
             node.access = Some(Access::new(Role::Link, words.clone()));
@@ -1024,6 +1030,7 @@ impl Reading {
                 d.words("legend/words", Rect::new(inner.x, inner.y + (inner.h - high) / 2.0, inner.w, high), words, style, Role::Status);
             }
         }
+        let from = d.scene.nodes.len();
         if self.hand.is_some() {
             self.tools(&mut d, free);
         } else if self.selected().is_some() && !matches!(self.panel, Panel::Note(_)) {
@@ -1031,11 +1038,15 @@ impl Reading {
         } else if self.aloud.is_some() {
             self.heard(&mut d, free);
         }
+        let stops = |d: &Draw<'_>, from: usize| d.scene.nodes[from..].iter().filter(|n| n.focus.is_some()).map(|n| n.id).collect();
+        self.strip = stops(&d, from);
+        let from = d.scene.nodes.len();
         if self.panel != Panel::None {
             self.beside(&mut d, Rect::new(whole.right() - panel, framed.y, panel, framed.h), before);
         }
+        self.beside = stops(&d, from);
         scene.id = NodeId::of(READ);
-        scene.default_focus = Some(Self::page());
+        scene.default_focus = if self.covers { self.beside.first().copied() } else { Some(Self::page()) };
         scene
     }
 
@@ -1159,7 +1170,7 @@ impl Reading {
         } else {
             Rect::new(left, r.y, most, r.h)
         };
-        if title.w > size * 6.0 || (wide <= most && most > 0.0) {
+        if title.w > size * 11.0 || (wide <= most && most > 0.0) {
             let words = d.measure(self.book.title(), &style, title.w).1;
             d.words(
                 "title",
@@ -1189,6 +1200,8 @@ impl Reading {
             None => match self.time_left() {
                 // A narrow window has no room for both.
                 Some(left) if r.w > size * 60.0 => format!("{} · {left}", self.told()),
+                // With very large letters not even for where the page is: how far that is says the most.
+                _ if r.w < size * 24.0 => format!("{}%", (at / of.max(1) as f64 * 100.0).round()),
                 _ => self.told(),
             },
         };
@@ -1342,7 +1355,7 @@ impl Reading {
         d.called("panel-close", "Close this panel");
         y += size * 3.6;
         let list = |y: f32| Rect::new(r.x, y, r.w, (r.bottom() - y).max(1.0));
-        let row = |y: f32| Rect::new(edge * 0.3, y, r.w - edge * 0.6, 0.0);
+        let row = |y: f32| Rect::new(edge * 0.45, y, r.w - edge * 0.9, 0.0);
         let none = |d: &mut Draw<'_>, y: f32, words: &str| {
             let style = TextStyle::new(size, d.theme.text_secondary).lines(6);
             d.words("panel/none", Rect::new(r.x + edge, y, r.w - edge * 2.0, 0.0), words, style, Role::Status);
@@ -1537,6 +1550,41 @@ impl Reading {
     /// Whether the pointer is held by a part of the screen.
     pub fn grabs(&self, on: NodeId) -> bool {
         on == Self::page() || on == id("seek")
+    }
+
+    /// Where the arrows lead. The page is as large as the window, and what lies over it or beside it would be passed
+    /// by if only the distance counted: so each of these is gone through by itself, and left at its edge.
+    pub fn next(&self, scene: &Scene, from: NodeId, direction: Direction) -> Option<NodeId> {
+        let within = |of: &[NodeId]| spatial::nearest(scene, from, direction, false, |n| of.contains(&n.id));
+        let (seek, page) = (id("seek"), Self::page());
+        let there = |to: NodeId| scene.node(to).filter(|n| n.focus.is_some()).map(|n| n.id);
+        let inside = |of: &[NodeId]| of.contains(&from);
+        match direction {
+            Direction::Next | Direction::Previous => None,
+            _ if inside(&self.beside) => within(&self.beside).or_else(|| match direction {
+                Direction::Left => there(page),
+                Direction::Down => there(seek),
+                _ => None,
+            }),
+            _ if inside(&self.strip) => within(&self.strip).or_else(|| match direction {
+                Direction::Up => there(page),
+                Direction::Down => there(seek),
+                Direction::Right => self.beside.first().copied(),
+                _ => None,
+            }),
+            Direction::Down if from == page => self.strip.first().copied(),
+            Direction::Up if from == seek => self.strip.first().copied().or_else(|| there(page)).or_else(|| self.beside.last().copied()),
+            // From the bar at the top: into a panel under it, and else to the page.
+            Direction::Down if from != seek && !self.beside.is_empty() => {
+                let bar = scene.node(from).is_some_and(|n| n.focus.as_ref().is_some_and(|f| f.group.as_deref() == Some("top")));
+                let under = scene.node(from).zip(scene.node(self.beside[0])).is_some_and(|(a, b)| {
+                    let panel = self.beside.iter().filter_map(|n| scene.node(*n)).map(|n| scene.on_screen(n).0.x).fold(b.rect.x, f32::min);
+                    self.covers || a.rect.right() > panel
+                });
+                (bar && under).then(|| self.beside[0])
+            }
+            _ => None,
+        }
     }
 
     /// Whether left and right are a part's own.

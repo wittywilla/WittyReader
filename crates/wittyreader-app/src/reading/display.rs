@@ -113,7 +113,7 @@ impl Reading {
         let papers = PAPERS.iter().map(|(n, l, v)| (format!("paper/{n}"), *l, self.light.paper == *v)).collect();
         group(d, &mut at, "Page colors", papers);
         if !pictures {
-            let now = serde_json::to_value(self.letters).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+            let now = serde_json::to_value(self.letters.letters).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
             // The book's own are there to choose where it brings some. Another book is set as a printed one then.
             let own = self.book.own_letters();
             let offered = LETTERS.iter().filter(|(n, _)| own || *n != "own");

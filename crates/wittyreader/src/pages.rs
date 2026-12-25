@@ -154,7 +154,12 @@ fn props(v: Value) -> Props {
 }
 
 fn section(id: &str, component: &str, p: Value) -> Section {
-    Section { id: id.into(), component: component.into(), props: props(p), ..Section::default() }
+    let mut props = props(p);
+    // A list that says something when nothing is in it stays on the page to say it.
+    if !props.text("emptyText").is_empty() {
+        props.insert("empty".into(), "message".into());
+    }
+    Section { id: id.into(), component: component.into(), props, ..Section::default() }
 }
 
 fn filled(id: &str, component: &str, p: Value, source: &str) -> Section {
@@ -162,7 +167,7 @@ fn filled(id: &str, component: &str, p: Value, source: &str) -> Section {
 }
 
 fn row(id: &str, parts: Vec<Section>) -> Section {
-    Section { children: parts, ..section(id, "Stack", json!({"direction": "row", "gap": "m", "wrap": true})) }
+    Section { children: parts, ..section(id, "Stack", json!({"direction": "row", "gap": "m", "wrap": true, "align": "center"})) }
 }
 
 /// Two groups beside each other, or one above the other where there is no room.
@@ -390,8 +395,13 @@ fn server_page(shelf: &Shelf, shelf_asked: bool) -> Vec<Section> {
             s.push(filled("rows", "List", json!({}), "server"));
         }
         Step::In(_) => {
-            s.push(section("search", "SearchBox", json!({"placeholder": "Search by title", "target": "books", "minLength": 1})));
-            s.push(section("filter", "FilterBar", json!({"target": "books", "fields": ["kind"], "sorts": [], "showCount": false})));
+            s.push(stack(
+                "find",
+                vec![
+                    section("search", "SearchBox", json!({"placeholder": "Search by title", "target": "books", "minLength": 1})),
+                    section("filter", "FilterBar", json!({"target": "books", "fields": ["kind"], "sorts": [], "showCount": false})),
+                ],
+            ));
             if far.busy && far.books.is_empty() {
                 s.push(busy("Asking the server…"));
             }
@@ -445,17 +455,17 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>) -> Option
                     s.push(filled("now", "Hero", json!({"style": "continue", "title": "Continue reading"}), "now"));
                     s.push(filled("reading", "Shelf", json!({"title": "Also open", "cardStyle": "book"}), "reading"));
                 }
-                tools.push(heading("all", "All books"));
+                let asked = ["search", "format", "state"].iter().any(|k| !given(k).is_empty());
+                tools.push(heading("all", if asked { "What was found" } else { "All books" }));
             }
-            let mut row = vec![section(
-                "search",
-                "SearchBox",
-                json!({"placeholder": "Search titles, authors and series", "target": "books", "minLength": 1}),
-            )];
+            // The search is last: nothing then stands between it and its own button that clears it.
+            let mut row = Vec::new();
             if group.is_none() {
                 row.push(button("files", "Open a book", "book", "addFiles", false));
                 row.push(button("folder", "Add a folder", "folder", "addFolder", false));
             }
+            let search = json!({"placeholder": "Search titles, authors and series", "target": "books", "minLength": 1});
+            row.push(section("search", "SearchBox", search));
             tools.push(self::row("tools", row));
             let orders = json!([
                 {"value": "read", "label": "Recently read", "descFirst": true},
@@ -476,16 +486,17 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>) -> Option
             (group.map_or("Library", |(_, name)| name).to_owned(), "book", s)
         }
         "shelf" => {
-            let tab = |id: &str, label: &str, none: &str| {
+            let tab = |id: &str, label: &str, component: &str, p: Value| {
                 let list = Section {
                     source: props(json!({"type": format!("{APP}.groups"), "by": id})),
-                    ..section(&format!("{id}-list"), "List", json!({"emptyText": none}))
+                    ..section(&format!("{id}-list"), component, p)
                 };
                 Section { children: vec![list], ..section(id, "Tab", json!({"label": label})) }
             };
+            let series = json!({"cardStyle": "book", "emptyText": "None of your books names a series."});
             let tabs = vec![
-                tab("series", "Series", "None of your books names a series."),
-                tab("author", "Authors", "None of your books names its author."),
+                tab("series", "Series", "Grid", series),
+                tab("author", "Authors", "List", json!({"emptyText": "None of your books names its author."})),
             ];
             ("Browse".into(), "grid", vec![Section { children: tabs, ..section("by", "Tabs", json!({"default": "series"})) }])
         }
@@ -501,12 +512,13 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>) -> Option
             let mut s = Vec::new();
             if !nothing {
                 let search = json!({"placeholder": "Search your notes", "target": "notes", "minLength": 1});
-                let tools =
-                    vec![section("search", "SearchBox", search), button("export", "Save as text", "download", "exportNotes", false)];
                 let filter = json!({"target": "notes", "fields": ["what", "colour", "written", "of"], "sorts": [], "showCount": false});
-                s.push(stack("find", vec![row("tools", tools), section("filter", "FilterBar", filter)]));
+                s.push(stack("find", vec![section("search", "SearchBox", search), section("filter", "FilterBar", filter)]));
             }
             s.push(filled("notes", "List", none, "notes"));
+            if !nothing {
+                s.push(row("out", vec![button("export", "Save these notes as text", "download", "exportNotes", false)]));
+            }
             ("Notes".into(), "list", s)
         }
         "book" => {
@@ -559,14 +571,17 @@ fn page_of(shelf: &Shelf, id: &str, params: &BTreeMap<String, String>) -> Option
             vec![halves(part("reading", "Reading", "settings", "reading"), mine)]
         }),
         "look" => {
-            let s = vec![
-                halves(
-                    filled("wear", "List", json!({"title": "The app"}), "wear"),
-                    filled("rows", "List", json!({"title": "Words in books"}), "look"),
+            let s = vec![halves(
+                stack(
+                    "app",
+                    vec![
+                        filled("wear", "List", json!({"title": "The app"}), "wear"),
+                        button("bring", "Add a theme from a file", "plus", "importTheme", false),
+                        section("why", "Text", json!({"text": "A theme comes as a ZIP file.", "format": "plain", "role": "caption"})),
+                    ],
                 ),
-                row("tools", vec![button("bring", "Add a theme from a file", "plus", "importTheme", false)]),
-                text("why", "A theme changes the colors, sizes and letters of the app. It comes as a ZIP file."),
-            ];
+                filled("rows", "List", json!({"title": "Words in books"}), "look"),
+            )];
             ("How it looks".into(), "settings", s)
         }
         "colours" => {
@@ -760,27 +775,28 @@ impl Data<'_> {
     }
 
     fn groups(&self, by: &str) -> Vec<Item> {
-        let mut found: BTreeMap<(String, &str), usize> = BTreeMap::new();
+        let mut found: BTreeMap<(String, &str), Vec<&Shown>> = BTreeMap::new();
         for b in &self.shelf.books {
             let name = if by == "series" { &b.series } else { &b.author };
             if !name.is_empty() {
-                *found.entry((name.to_lowercase(), name)).or_default() += 1;
+                found.entry((name.to_lowercase(), name)).or_default().push(b);
             }
         }
-        let count = |n: usize| if n == 1 { "1 book".to_owned() } else { format!("{n} books") };
-        found
-            .into_iter()
-            .map(|((_, name), n)| Item {
-                trailing: count(n),
-                ..line(
-                    name,
-                    if by == "author" { "user" } else { "collection" },
-                    name,
-                    "",
-                    Some(Action::navigate(address(LIBRARY, &[(by, name)]))),
-                )
-            })
-            .collect()
+        let one = |((_, name), mut books): ((String, &str), Vec<&Shown>)| {
+            let count = if books.len() == 1 { "1 book".to_owned() } else { format!("{} books", books.len()) };
+            let to = Some(Action::navigate(address(LIBRARY, &[(by, name)])));
+            if by == "author" {
+                return Item { trailing: count, ..line(name, "user", name, "", to) };
+            }
+            // A series wears the cover of its first book.
+            books.sort_by(|a, b| a.number.unwrap_or(f64::MAX).total_cmp(&b.number.unwrap_or(f64::MAX)));
+            let mut item = Item { kind: "book".into(), ..line(name, "collection", name, &count, to) };
+            if let Some(b) = books.iter().find(|b| !b.picture.is_empty()) {
+                item.images.insert("poster".into(), b.picture.clone());
+            }
+            item
+        };
+        found.into_iter().map(one).collect()
     }
 
     fn notes(&self) -> Vec<Item> {
@@ -788,19 +804,18 @@ impl Data<'_> {
         let one = |n: &Note| {
             let m = &n.mark;
             let quote = if m.quote.trim().is_empty() { notes::called(m).to_owned() } else { notes::quoted(m).chars().take(300).collect() };
-            let heading = if n.heading.is_empty() || n.pages { String::new() } else { format!("{}, ", n.heading) };
             let meaning = self.shelf.kept.meanings.get(n.colour()).filter(|w| !w.is_empty() && m.kind == "highlight");
             let kind = meaning.map_or_else(|| notes::called(m).to_owned(), |w| format!("{} ({w})", notes::called(m)));
-            let place = format!("{kind}, {heading}{}", n.place());
-            let from = if key.is_empty() { format!("{}. {place}", n.title) } else { place };
-            let under = if m.note.is_empty() { from } else { format!("{}. {from}", m.note.trim()) };
+            // Its chapter by name where there is one, and else which part or page it is.
+            let place = if n.heading.is_empty() || n.pages { n.place() } else { n.heading.clone() };
+            let title = if key.is_empty() { n.title.clone() } else { String::new() };
+            let day = notes::made(m).map(notes::day).unwrap_or_default();
+            let from = [title, kind, place, day].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" · ");
+            let under = if m.note.is_empty() { from } else { format!("{} · {from}", m.note.trim()) };
             let id = format!("{}-{}", n.key, m.id);
             let mut open = command("openNote").with("key", n.key.as_str()).with("id", m.id);
             open.item.clone_from(&n.key);
-            Item {
-                trailing: notes::made(m).map(notes::day).unwrap_or_default(),
-                ..line(&id, mark_icon(&m.kind), &quote, &under, Some(open))
-            }
+            line(&id, mark_icon(&m.kind), &quote, &under, Some(open))
         };
         notes::filtered(&self.shelf.notes, self.params).into_iter().map(one).collect()
     }
@@ -819,8 +834,8 @@ impl Data<'_> {
         if self.shelf.book(self.given("key")).is_some() {
             out.push(line("again", "history", "Try again", "", Some(Action::navigate(read(self.given("key"))))));
         }
-        out.push(line("other", "book", "Open another book", "", Some(command("addFiles"))));
-        out.push(line("library", "collection", "Go to your library", "", Some(Action::navigate(LIBRARY))));
+        out.push(line("other", "plus", "Open another book", "", Some(command("addFiles"))));
+        out.push(line("library", "book", "Go to your library", "", Some(Action::navigate(LIBRARY))));
         out
     }
 
@@ -936,7 +951,7 @@ impl Data<'_> {
                         "copies",
                         "download",
                         &count,
-                        "Renew them now, and match where you stopped",
+                        if copies == 0 { "Match where you stopped now" } else { "Renew them now, and match where you stopped" },
                         Some(command("serverSync")),
                     ));
                 }
@@ -1004,13 +1019,14 @@ impl Data<'_> {
                         n if n.contains("book") => ("book", "Books"),
                         _ => ("settings", name.as_str()),
                     };
-                    out.push(line(&format!("module{i}"), icon, title, "More choices for these", go(&format!("/module/{i}"))));
+                    out.push(line(&format!("module{i}"), icon, title, "How they open and what they show", go(&format!("/module/{i}"))));
                 }
                 out
             }
             "library" => vec![
                 line("folders", "folder", "Folders", "Where the app looks for books", go("/page/wittyreader-folders")),
                 line("server", "devices", "Your server", "Read the books on your own WittyMediaServer", go(SERVER)),
+                line("text", "copy", "Save notes as text", "To read or print them anywhere", Some(command("exportNotes"))),
                 line("backup", "download", "Back up your notes", "Save them all in one file", Some(command("backup"))),
                 line("import", "plus", "Restore notes", "From a backup, or another device", Some(command("importNotes"))),
             ],
@@ -1039,12 +1055,10 @@ impl Data<'_> {
         let kept = &self.shelf.kept;
         let looks = &catalogue::catalogue().experiences;
         let looks = looks.iter().map(|l| EnumOption { hint: l.tagline.clone(), ..option(&l.id, &l.name) }).collect();
-        let themes = std::iter::once(option("", "The one that comes with the Look"))
-            .chain(self.shelf.themes.iter().map(|t| option(&t.id, &t.name)))
-            .collect();
+        let themes = std::iter::once(option("", "Automatic")).chain(self.shelf.themes.iter().map(|t| option(&t.id, &t.name))).collect();
         vec![
             set("look", "Look", "The shape of pages and menus", select(&kept.look, looks)),
-            set("theme", "Theme", "The colors", select(&kept.theme, themes)),
+            set("theme", "Theme", "Automatic takes the Look's own colors", select(&kept.theme, themes)),
             set(
                 "matches",
                 "Match this device",
@@ -1074,23 +1088,18 @@ impl Data<'_> {
             option("plain", "Plain"),
             option("narrow", "Narrow"),
             option("even", "Typewriter"),
-            option("own", "The book's own, where it has some"),
+            option("own", "The book's own"),
         ];
         vec![
-            set("textSize", "Size of the words in books", "", size),
-            set("letters", "Letters of books", "", select(&chosen(json!(letters)), kinds)),
+            set("textSize", "Text size", "", size),
+            set("letters", "Font", "", select(&chosen(json!(letters)), kinds)),
             set(
                 "margins",
-                "Margins of books",
-                "Beside the words, and around pages that are pictures when they are wide",
+                "Margins",
+                "Around the words, and beside wide pages",
                 select(&chosen(json!(margins)), of([("slim", "Slim"), ("usual", "Usual"), ("wide", "Wide")])),
             ),
-            set(
-                "lines",
-                "Space between lines",
-                "",
-                select(&chosen(json!(lines)), of([("close", "Close"), ("usual", "Usual"), ("open", "Open")])),
-            ),
+            set("lines", "Line spacing", "", select(&chosen(json!(lines)), of([("close", "Close"), ("usual", "Usual"), ("open", "Open")]))),
         ]
     }
 
@@ -1323,9 +1332,15 @@ pub fn widest(shelf: &Shelf, route: &str) -> f32 {
         Some("library") if shelf.books.is_empty() => 1080.0,
         Some("library") => 1600.0,
         Some("server") if matches!(shelf.far.step, Step::In(_)) => 1600.0,
-        Some("look" | "book" | "settings") => 1180.0,
+        Some("look" | "book" | "settings" | "shelf") => 1180.0,
         _ => 860.0,
     }
+}
+
+/// Whether a page has so little on it that it stands lower in a tall window, nearer to its middle.
+pub fn is_short(shelf: &Shelf, route: &str) -> bool {
+    let (path, _) = split(route);
+    path == PROBLEM || path == LIBRARY && shelf.books.is_empty() || path == SERVER && !matches!(shelf.far.step, Step::In(_))
 }
 
 /// Nothing is here to look through yet: the menu then has only what leads somewhere.
@@ -1338,7 +1353,14 @@ pub fn page(shelf: &Shelf, route: &str, seen: &Seen) -> Option<Document> {
     let (path, params) = split(route);
     let page = page_of(shelf, path.strip_prefix("/page/")?, &params)?;
     let data = Data { shelf, params: &params };
-    render(&page, &context(&data, seen)).map_err(|e| log::error!("{path} can't be drawn: {e}")).ok()
+    let ctx = context(&data, seen);
+    // The Looks make every spotlight a wide picture of a film. The one of this app is a book to go on with.
+    let look = ctx.experience.cloned().map(|mut look| {
+        look.pages.hero.clear();
+        look
+    });
+    let ctx = RenderContext { experience: look.as_ref(), ..ctx };
+    render(&page, &ctx).map_err(|e| log::error!("{path} can't be drawn: {e}")).ok()
 }
 
 /// The rest of a list of a page, by the address the page says for it.
@@ -1349,7 +1371,14 @@ pub fn more(shelf: &Shelf, route: &str, url: &str, seen: &Seen) -> Option<Sectio
     let node = of.split_once("/sections/")?.1.split('/').next()?;
     let offset = asked.get("cursor").and_then(|c| c.parse().ok()).unwrap_or(0);
     let data = Data { shelf, params: &params };
-    render_section(&page, &unescape(node), offset, "", &context(&data, seen)).ok()
+    let ctx = context(&data, seen);
+    // The Looks make every spotlight a wide picture of a film. The one of this app is a book to go on with.
+    let look = ctx.experience.cloned().map(|mut look| {
+        look.pages.hero.clear();
+        look
+    });
+    let ctx = RenderContext { experience: look.as_ref(), ..ctx };
+    render_section(&page, &unescape(node), offset, "", &ctx).ok()
 }
 
 /// The app's menu.
@@ -1445,6 +1474,32 @@ mod tests {
     #[test]
     fn an_address_is_shown_without_what_only_programs_need() {
         assert_eq!((plain("http://nas:9797/"), plain("nas")), ("nas:9797", "nas"));
+    }
+
+    #[test]
+    fn no_look_turns_the_book_to_go_on_with_into_a_film_poster() {
+        let seen = Seen { size: (1200.0, 800.0), form: "desktop".into(), locale: "en".into(), reduce_motion: false };
+        for look in &catalogue::catalogue().experiences {
+            let mut shelf = shelf();
+            shelf.kept.look.clone_from(&look.id);
+            let page = page(&shelf, LIBRARY, &seen).expect("the library");
+            let hero = page.root.children.iter().find(|n| n.component == "Hero").expect("a book to go on with");
+            assert_eq!(hero.props.text("style"), "continue", "{}", look.id);
+        }
+    }
+
+    #[test]
+    fn a_page_with_nothing_on_it_says_so() {
+        fn said(n: &witty_screens::Node) -> bool {
+            n.state == "empty" && !n.props.text("emptyText").is_empty() || n.children.iter().any(said)
+        }
+        let seen = Seen { size: (1200.0, 800.0), form: "desktop".into(), locale: "en".into(), reduce_motion: false };
+        let nothing = Shelf::default();
+        for route in [NOTES, "/page/wittyreader-shelf", "/page/wittyreader-folders"] {
+            assert!(said(&page(&nothing, route, &seen).expect("a page").root), "{route}");
+        }
+        let searched = page(&shelf(), &address(LIBRARY, &[("search", "zebra")]), &seen).expect("the library");
+        assert!(said(&searched.root), "a search that finds nothing");
     }
 
     #[test]
