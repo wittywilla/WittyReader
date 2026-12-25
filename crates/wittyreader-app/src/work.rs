@@ -4,7 +4,7 @@
 //! What the app does beside its window: the modules are asked, files are read and pictures are made ready on
 //! other threads, and what comes of it wakes the window.
 
-use crate::artwork::{Decoded, decode};
+use crate::artwork::{Decoded, decode, decode_in, decode_printed};
 use std::{
     path::PathBuf,
     sync::{
@@ -44,6 +44,18 @@ pub enum Done {
     Place(u64, Result<Place, String>),
     /// What a page of a module answered.
     Answer(u64, Box<witty_app::Done>),
+    /// Two pages of words were laid beside each other, or can't be.
+    Paired(Result<crate::reading::Spread, String>),
+    /// A second copy of the book in this file is open.
+    Second(PathBuf, Result<Box<Opened>, String>),
+    /// Where a link leads was looked at: the words of the note there, when it is one.
+    Note(String, Option<String>),
+    /// How many letters each chapter of the open book has.
+    Counted(Vec<usize>),
+    /// The words of a page of the book that is this item.
+    Words(String, usize, Result<Vec<witty_app::Word>, String>),
+    /// Something that needs nothing done.
+    Nothing,
     /// The open book turned to another page, or there was none.
     Turned(Result<bool, String>),
     /// What was looked for in the open book, and where it is.
@@ -74,6 +86,13 @@ pub struct Work {
     waker: Waker,
     /// The library changed.
     changed: Arc<Notify>,
+}
+
+/// The ground and the words of a paper, by its name.
+fn paper(name: &str) -> Option<([u8; 3], [u8; 3])> {
+    use wittyreader::choices::Paper;
+    let paper: Paper = serde_json::from_value(name.into()).ok()?;
+    paper.colours().map(|[ground, words, _]| (ground, words))
 }
 
 /// A problem in plain words.
@@ -130,7 +149,7 @@ impl Work {
                 far.far_start().await;
                 // Without a server nothing is asked of anyone.
                 loop {
-                    match far.far_sync().await {
+                    match far.far_sync(false).await {
                         Ok(words) if words.is_empty() => {}
                         how => {
                             again.notify_one();
@@ -197,6 +216,11 @@ impl Work {
     /// Reads a picture for the size it is shown at. `url` is its name on the page, and `address` where it is.
     pub fn picture(&self, library: &Library, url: String, address: String, size: (u32, u32)) {
         let library = library.clone();
+        // A page in the colours of a paper is another picture than the page as it is.
+        let (address, paper) = match address.split_once("#paper=") {
+            Some((address, name)) => (address.to_owned(), paper(name)),
+            None => (address, None),
+        };
         self.start(async move {
             let read = async {
                 if let Some(id) = pages::far_cover(&address) {
@@ -207,7 +231,10 @@ impl Work {
                 let (module, address) = if address.starts_with("data:") { (0, address.as_str()) } else { picture(&address)? };
                 let bytes = library.reader().modules().get(module)?.read(address).await;
                 let bytes = bytes.map_err(|p| log::warn!("A picture isn't there: {}", said(&p))).ok()?;
-                tokio::task::spawn_blocking(move || decode(&bytes, size)).await.ok()?
+                // A chapter's pictures are asked for as its files are.
+                let printed = address.starts_with("/api/reader/") && address.contains("/chapter?");
+                let read = move || if printed { decode_printed(&bytes, size) } else { decode_in(&bytes, size, paper) };
+                tokio::task::spawn_blocking(read).await.ok()?
             };
             let picture = read.await;
             Done::Picture(url, picture)

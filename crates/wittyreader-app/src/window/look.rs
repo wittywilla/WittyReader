@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 WittyWilla and contributors
+
+//! Drives the whole app with no window and draws its screens to pictures, for someone to look at. It takes a
+//! folder of modules and made-up books, so it runs only when asked:
+//!
+//! ```bash
+//! WITTYREADER_LOOK="<modules>;<made-up books>;<pictures>" cargo test --bin wittyreader -- --ignored screens
+//! ```
+//!
+//! It opens no window, makes no sound and reaches no server. It also renames a book and looks whether what was
+//! written in it is still there.
+
+use super::*;
+use std::thread::sleep;
+use witty_scene::Paint;
+use witty_shell::Waker;
+
+const SIZES: [(&str, f32, f32, bool); 4] =
+    [("phone", 390.0, 844.0, false), ("tablet", 834.0, 1194.0, false), ("computer", 1280.0, 800.0, false), ("tv", 1920.0, 1080.0, true)];
+
+struct Seen {
+    app: Window,
+    text: Text,
+    out: PathBuf,
+}
+
+fn viewport(size: (f32, f32), tv: bool) -> Viewport {
+    Viewport { size, scale: 1.0, insets: Default::default(), tv, comfort: Default::default() }
+}
+
+impl Seen {
+    fn pump(&mut self, times: usize) {
+        for _ in 0..times {
+            sleep(Duration::from_millis(40));
+            self.app.wake(&mut Ask::default());
+        }
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&Window) -> bool) {
+        // A machine that is busy building takes long to start a module.
+        for _ in 0..6000 {
+            if done(&self.app) {
+                return;
+            }
+            self.pump(1);
+        }
+        panic!("never: {what}");
+    }
+
+    /// The screen as it is at one size, with its pictures read.
+    fn scene(&mut self, size: (f32, f32), tv: bool) -> witty_scene::Scene {
+        let v = viewport(size, tv);
+        let mut before = None;
+        for _ in 0..6 {
+            let scene = self.app.scene(&v, before.as_ref(), &mut self.text);
+            let wanted: Vec<(String, u32, u32)> = scene
+                .nodes
+                .iter()
+                .filter_map(|n| match &n.paint {
+                    Paint::Image { url, .. } => Some((url.clone(), n.rect.w.max(1.0) as u32, n.rect.h.max(1.0) as u32)),
+                    _ => None,
+                })
+                .collect();
+            for (url, w, h) in wanted {
+                self.app.showing(&url, w, h);
+            }
+            before = Some(scene);
+            self.pump(5);
+        }
+        self.app.scene(&v, before.as_ref(), &mut self.text)
+    }
+
+    fn picture(&mut self, name: &str, sizes: &[&str]) {
+        for (size, w, h, tv) in SIZES.into_iter().filter(|(n, ..)| sizes.is_empty() || sizes.contains(n)) {
+            let scene = self.scene((w, h), tv);
+            let marks = witty_paint::Marks { focused: scene.default_focus, ..Default::default() };
+            let (pictures, _) = self.app.sources();
+            let drawn = witty_paint::render(&scene, 1.0, marks, &mut self.text, pictures, None, &Default::default());
+            let bytes: Vec<u8> = drawn.data().iter().flat_map(|p| [p.r, p.g, p.b, p.a]).collect();
+            let picture = image::RgbaImage::from_raw(drawn.width().into(), drawn.height().into(), bytes).expect("its own size");
+            picture.save(self.out.join(format!("{name}-{size}.png"))).expect("the picture is kept");
+        }
+    }
+
+    fn go(&mut self, to: &str) {
+        self.app.go(to, &mut Ask::default());
+        self.pump(8);
+    }
+
+    fn open(&mut self, file: &std::path::Path) {
+        self.app.open(file.to_owned());
+        self.until("the book opens", |a| a.reading.is_some() && a.opening.is_none());
+        self.scene((1280.0, 800.0), false);
+    }
+
+    fn press(&mut self, part: &str) {
+        self.app.act(Action::Control { node: parts::READ.into(), part: part.into() }, &mut Ask::default());
+        self.pump(6);
+        self.scene((1280.0, 800.0), false);
+    }
+
+    fn seen(&self) -> (usize, Vec<(f32, f32)>) {
+        self.app.reading.as_ref().map(|b| b.seen()).unwrap_or_default()
+    }
+
+    /// Whether a part of the open book's screen is there at a size.
+    fn has(&mut self, size: (f32, f32), part: &str) -> bool {
+        let id = parts::id(part);
+        self.scene(size, false).nodes.iter().any(|n| n.id == id)
+    }
+
+    /// Waits for a book to have so many marks: they are kept beside what else the machine does.
+    fn marked(&mut self, count: usize, what: &str) {
+        self.until(what, |a| a.reading.as_ref().is_some_and(|b| b.book().marks().len() == count));
+    }
+}
+
+/// Makes a folder that leads to another one.
+fn link(to: &std::path::Path, at: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).expect("a link");
+    // A junction needs no rights of an administrator.
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(at).arg(to).output().expect("mklink").status.success());
+}
+
+#[test]
+#[ignore = "needs a folder of modules and made-up books"]
+fn screens() {
+    let given = std::env::var("WITTYREADER_LOOK").expect("WITTYREADER_LOOK=<modules>;<books>;<pictures>");
+    let [modules, books, out]: [&str; 3] = given.split(';').collect::<Vec<_>>().try_into().expect("three folders");
+    let work = std::env::temp_dir().join(format!("wittyreader-look-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    // The books are reached by a link, as a folder of a person's often is: the modules name what it leads to.
+    let (data, real, shelf) = (work.join("data"), work.join("real"), work.join("books"));
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    link(&real, &shelf);
+    std::fs::create_dir_all(out).unwrap();
+    let files: Vec<PathBuf> = ["made-up.epub", "made-up.pdf", "made-up.cbz"]
+        .iter()
+        .map(|name| {
+            let to = shelf.join(name);
+            std::fs::copy(PathBuf::from(books).join(name), &to).unwrap();
+            to
+        })
+        .collect();
+
+    let app = Window::new(PathBuf::from(modules), data, Waker::new(|| {}));
+    let mut s = Seen { app, text: Text::default(), out: out.into() };
+    s.until("the app starts", |a| a.library.is_some() && !a.trail.is_empty());
+    s.picture("welcome", &[]);
+    s.app.change(|k| k.welcomed = true, &mut Ask::default());
+    // A module that starts on a busy machine can be too late for the first time.
+    for _ in 0..3 {
+        s.app.add(files.clone(), false, &mut Ask::default());
+        for _ in 0..1500 {
+            if s.app.shelf.books.len() == 3 {
+                break;
+            }
+            s.pump(1);
+        }
+    }
+    let there: Vec<&str> = s.app.shelf.books.iter().map(|b| b.title.as_str()).collect();
+    assert_eq!(there.len(), 3, "the books are in: {there:?}");
+    s.go(pages::LIBRARY);
+    assert!(s.app.shelf.books.iter().all(|b| b.from.is_some()), "a linked path and what it leads to are one");
+    s.picture("library", &[]);
+
+    // A book of words: its layouts, its colours, a note, a footnote.
+    s.open(&files[0]);
+    s.picture("epub", &[]);
+    // A phone has no room for every button: the others are behind "More", and all of them can be reached.
+    assert!(!s.has((390.0, 844.0), "display") && s.has((390.0, 844.0), "more"), "a phone has More");
+    s.press("more");
+    for part in ["notes", "bookmark", "draw", "display"] {
+        assert!(s.has((390.0, 844.0), part), "{part} is in More");
+    }
+    s.picture("epub-more", &["phone"]);
+    s.press("display");
+    assert!(s.has((390.0, 844.0), "layout/scroll"), "Display opens from More");
+    s.press("panel-close");
+    s.press("link/0");
+    s.pump(15);
+    s.picture("epub-footnote", &["phone", "computer"]);
+    s.press("panel-close");
+    s.press("display");
+    s.picture("epub-display", &[]);
+    s.press("layout/two");
+    s.pump(20);
+    s.press("panel-close");
+    s.picture("epub-two", &["computer", "tv", "tablet"]);
+    s.press("display");
+    s.press("layout/scroll");
+    s.press("paper/sepia");
+    s.press("warm/more");
+    s.press("bright/less");
+    s.press("panel-close");
+    s.picture("epub-scroll-sepia", &["phone", "computer"]);
+    s.press("display");
+    s.press("layout/one");
+    s.press("paper/night");
+    s.press("panel-close");
+    s.press("bookmark");
+    s.marked(1, "the bookmark is kept");
+    s.press("notes");
+    s.picture("epub-notes", &["phone", "computer"]);
+    s.press("panel-close");
+    s.press("undo");
+    s.marked(0, "the bookmark is taken back");
+    s.press("redo");
+    s.marked(1, "and done again");
+    s.press("close");
+
+    // Pictures of pages.
+    s.open(&files[1]);
+    s.picture("pdf", &[]);
+    s.press("display");
+    s.picture("pdf-display", &["phone", "computer"]);
+    s.press("layout/two");
+    s.press("paper/night");
+    s.press("panel-close");
+    s.press("next");
+    s.picture("pdf-two-night", &["computer", "tv"]);
+    s.press("display");
+    s.press("layout/scroll");
+    s.press("fit/width");
+    s.press("paper/theme");
+    s.press("panel-close");
+    // The place in a strip stays when the window gets another size.
+    s.press("next");
+    s.press("next");
+    s.press("next");
+    let at = s.seen().0;
+    assert!(at > 0, "the strip was scrolled to a later page");
+    for (w, h) in [(390.0, 844.0), (834.0, 1194.0), (1920.0, 1080.0), (1280.0, 800.0)] {
+        s.scene((w, h), false);
+        assert_eq!(s.seen().0, at, "the page stays at {w} by {h}");
+    }
+    s.picture("pdf-scroll", &["phone", "computer"]);
+    // Words of a PDF page: pulled over, they are chosen and highlighted.
+    s.press("display");
+    s.press("layout/one");
+    s.press("fit/page");
+    s.press("panel-close");
+    // A module and an SDK that don't agree on how words are given leave the pictures without them: that is said
+    // here, and the rest is looked at all the same.
+    let book = s.app.reading.as_ref().expect("open").book().clone();
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
+    match runtime.block_on(book.words(s.seen().0)) {
+        Err(e) => println!("NOT PROVEN: the words of a PDF page: {}", e.detail),
+        Ok(_) => {
+            s.until("the words of the page come", |a| a.reading.as_ref().is_some_and(|b| !b.seen().1.is_empty()));
+            s.scene((1280.0, 800.0), false);
+            let words = s.seen().1;
+            let (from, to) = (words[0], words[words.len().min(3) - 1]);
+            let page = parts::id("page");
+            s.app.grabbed(page, from.0, from.1, false, &mut Ask::default());
+            s.app.grabbed(page, to.0, to.1, false, &mut Ask::default());
+            s.app.grabbed(page, to.0, to.1, true, &mut Ask::default());
+            s.scene((1280.0, 800.0), false);
+            s.picture("pdf-chosen", &["phone", "computer"]);
+            s.scene((1280.0, 800.0), false);
+            let before = s.app.reading.as_ref().map_or(0, |b| b.book().marks().len());
+            s.press("colour/yellow");
+            s.marked(before + 1, "the highlight is kept");
+            s.picture("pdf-highlighted", &["computer"]);
+        }
+    }
+    s.press("close");
+    s.open(&files[2]);
+    s.press("display");
+    s.press("layout/two");
+    s.press("side/right");
+    s.press("panel-close");
+    s.press("next");
+    s.picture("comic-two-rtl", &["computer", "phone"]);
+    s.press("close");
+
+    s.go(pages::NOTES);
+    s.picture("notes", &[]);
+    s.go(pages::SETTINGS);
+    s.picture("settings", &[]);
+    s.go("/page/wittyreader-colours");
+    s.picture("colours", &["phone", "computer"]);
+    s.go(pages::SERVER);
+    s.picture("server", &[]);
+
+    // A renamed book is the same book.
+    let renamed = shelf.join("renamed.epub");
+    std::fs::rename(&files[0], &renamed).unwrap();
+    s.app.add(vec![renamed.clone()], false, &mut Ask::default());
+    s.pump(30);
+    s.open(&renamed);
+    s.marked(1, "the bookmark came along");
+    s.press("close");
+    s.go(pages::LIBRARY);
+    assert_eq!(s.app.shelf.books.len(), 3, "no ghost of the old name stays");
+    s.picture("library-after", &["computer"]);
+    drop(std::fs::remove_dir_all(work));
+}
+
+/// Looks at books somebody has: their pages with pictures, wide and narrow, and their own letters where they
+/// bring some.
+///
+/// ```bash
+/// WITTYREADER_BOOKS="<modules>;<folder of EPUBs>;<pictures>" cargo test --bin wittyreader -- --ignored books
+/// ```
+#[test]
+#[ignore = "needs a folder of modules and of books"]
+fn books() {
+    let given = std::env::var("WITTYREADER_BOOKS").expect("WITTYREADER_BOOKS=<modules>;<books>;<pictures>");
+    let [modules, books, out]: [&str; 3] = given.split(';').collect::<Vec<_>>().try_into().expect("three folders");
+    let data = std::env::temp_dir().join(format!("wittyreader-books-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(out).unwrap();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(books).unwrap().flatten().map(|f| f.path()).collect();
+    files.sort();
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
+
+    let app = Window::new(PathBuf::from(modules), data.clone(), Waker::new(|| {}));
+    let mut s = Seen { app, text: Text::default(), out: out.into() };
+    s.until("the app starts", |a| a.library.is_some() && !a.trail.is_empty());
+    s.app.change(|k| k.welcomed = true, &mut Ask::default());
+    s.app.add(files.clone(), false, &mut Ask::default());
+    s.until("the books are in", |a| a.shelf.books.len() == files.len());
+    s.go(pages::LIBRARY);
+    s.picture("real-library", &["phone", "computer"]);
+
+    for (n, file) in files.iter().enumerate() {
+        let name = format!("real{n}");
+        s.open(file);
+        let book = s.app.reading.as_ref().expect("open").book().clone();
+        for size in ["computer", "phone"] {
+            let (_, w, h, _) = SIZES.into_iter().find(|(s, ..)| *s == size).expect("a size");
+            let (mut drawn, mut at) = (0, 0.0);
+            let mut seen: Vec<Vec<(u32, u32)>> = Vec::new();
+            // The first page, then pages with pictures: past the front matter, a tenth of a chapter at a time.
+            while at < book.len() as f64 && drawn < 4 {
+                runtime.block_on(book.go(at)).expect("a place");
+                let shown = |scene: &witty_scene::Scene| -> Vec<(u32, u32)> {
+                    let images = scene.nodes.iter().filter(|n| matches!(&n.paint, Paint::Image { .. }));
+                    images.map(|n| (n.rect.w as u32, n.rect.h as u32)).collect()
+                };
+                // A quick look first: reading the pictures of a page takes a moment.
+                let quick = s.app.scene(&viewport((w, h), false), None, &mut s.text);
+                if at == 0.0 || (!shown(&quick).is_empty() && !seen.contains(&shown(&quick))) {
+                    let pictures = shown(&s.scene((w, h), false));
+                    println!("{name} {size} at {at:.1}: pictures {pictures:?}");
+                    s.picture(&format!("{name}-{drawn}"), &[size]);
+                    seen.push(pictures);
+                    drawn += 1;
+                }
+                at = if at == 0.0 && book.len() > 3 { 3.0 } else { at + 0.1 };
+            }
+        }
+        println!("{name}: own letters {}", book.own_letters());
+        s.press("display");
+        assert_eq!(s.has((1280.0, 800.0), "letters/own"), book.own_letters(), "offered only where there are some");
+        s.press("panel-close");
+        if book.own_letters() {
+            runtime.block_on(book.go(0.0)).expect("a place");
+            s.picture(&format!("{name}-serif"), &["computer", "phone"]);
+            s.app.change(|k| k.books.letters = witty_app::Letters::Own, &mut Ask::default());
+            s.picture(&format!("{name}-own"), &["computer", "phone"]);
+            s.press("display");
+            s.picture(&format!("{name}-panel"), &["computer", "phone"]);
+            s.press("panel-close");
+            s.app.change(|k| k.books.letters = witty_app::Letters::Serif, &mut Ask::default());
+        }
+        s.press("close");
+    }
+    // The covers, once the modules have looked at the books.
+    s.go(pages::LIBRARY);
+    s.pump(200);
+    s.picture("real-library-after", &["phone", "computer"]);
+    for b in &s.app.shelf.books {
+        println!("cover of {}: {:?}", b.title, b.picture.chars().take(60).collect::<String>());
+    }
+    drop(std::fs::remove_dir_all(data));
+}

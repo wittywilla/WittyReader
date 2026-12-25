@@ -4,6 +4,7 @@
 //! What the app itself keeps, beside what its modules keep: the files the person opened, what they took out of
 //! the library, and how the app looks. It is one JSON file, `reader.json`, written whole.
 
+use crate::choices::{How, Light, Pace};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -34,12 +35,28 @@ pub struct File {
     pub opened: Option<Timestamp>,
     /// How far the person is, from 0 to 1.
     pub reached: f64,
+    /// Its print, by which it is found again when it was renamed or moved.
+    pub print: String,
+    /// How large it is.
+    pub size: u64,
+}
+
+/// What a book has of its own, by its print.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Own {
+    /// Its layout, fit and side, where the person chose them for it.
+    pub how: Option<How>,
+    /// Where a long page was scrolled to: the place in the book, and how far down, as a part of the page.
+    pub scrolled: Option<(f64, f32)>,
 }
 
 /// A copy of a book of the person's server.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Copy {
+    /// The server it is from, by its id.
+    pub server: String,
     /// Its id at the server.
     pub id: String,
     /// Its title there.
@@ -113,8 +130,20 @@ pub struct Kept {
     pub books: BookStyle,
     /// How the app reads aloud.
     pub voice: Voice,
-    /// The person's server. What proves the sign-in is in the system's store for secrets, never here.
+    /// The colours and light of pages.
+    pub light: Light,
+    /// The layout, fit and side of books that have none of their own.
+    pub how: How,
+    /// What single books have of their own, by their prints.
+    pub own: BTreeMap<String, Own>,
+    /// How fast the person reads.
+    pub pace: Pace,
+    /// What the colours of highlights mean to the person, by the colour's name.
+    pub meanings: BTreeMap<String, String>,
+    /// The person's server in use. What proves the sign-in is in the system's store for secrets, never here.
     pub server: Option<Known>,
+    /// The other servers the person connected: one of them is changed to as `server`.
+    pub others: Vec<Known>,
     /// The copies of its books.
     pub copies: Vec<Copy>,
     /// The first start is done.
@@ -147,7 +176,13 @@ impl Default for Kept {
             text_size: 1.0,
             books: BookStyle::default(),
             voice: Voice::default(),
+            light: Light::default(),
+            how: How::default(),
+            own: BTreeMap::new(),
+            pace: Pace::default(),
+            meanings: BTreeMap::new(),
             server: None,
+            others: Vec::new(),
             copies: Vec::new(),
             welcomed: false,
             window: None,
@@ -172,6 +207,7 @@ impl Kept {
             Ok(mut kept) => {
                 kept.text_size = if kept.text_size.is_finite() { kept.text_size.clamp(0.5, 3.0) } else { 1.0 };
                 kept.voice.speed = if kept.voice.speed.is_finite() { kept.voice.speed.clamp(0.5, 2.5) } else { 1.0 };
+                kept.light = kept.light.held();
                 (kept, None)
             }
             Err(e) => {

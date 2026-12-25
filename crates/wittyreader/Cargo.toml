@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+html5ever = "0.40"
 jiff = "1.1"
 log = "0.4"
 miniz_oxide = "0.9"
@@ -19,6 +20,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 witty-api.workspace = true
 witty-app.workspace = true
 witty-credits.workspace = true
+witty-host.workspace = true
 witty-screens.workspace = true
 
 [dev-dependencies]

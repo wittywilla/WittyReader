@@ -2,11 +2,12 @@
 // Copyright (C) 2026 WittyWilla and contributors
 
 //! WittyReader: the app. `wittyreader [files and folders]` opens its window, or hands them to the one that is
-//! open already.
+//! open already. `wittyreader --check` opens none: it starts the readers, says how each one is, and ends.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod artwork;
+mod check;
 mod ink;
 mod logs;
 mod parts;
@@ -36,6 +37,9 @@ fn modules() -> PathBuf {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--check") {
+        std::process::exit(check::run(&modules()));
+    }
     let Some(data) = witty_app::paths::data(ID, NAME) else {
         eprintln!("The system doesn't say where your files are, so the app can't keep anything.");
         std::process::exit(1);

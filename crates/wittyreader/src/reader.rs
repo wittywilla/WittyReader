@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use witty_api::Problem;
 use witty_app::{App, Book, Look, Place, Setup};
+use witty_host::{Asset, FILE_LASTS};
 
 /// The app's modules, running.
 pub struct Reader {
@@ -24,6 +25,20 @@ pub struct Opened {
     pub place: Place,
     /// Its pages.
     pub book: Book,
+    /// The size of each page that is a picture, where the module says it.
+    pub sizes: Vec<(f32, f32)>,
+    /// The paths of its chapters, for a book of words.
+    pub spine: Vec<String>,
+}
+
+fn sizes_and_spine(info: &serde_json::Value) -> (Vec<(f32, f32)>, Vec<String>) {
+    let list = |k: &str| info[k].as_array().into_iter().flatten();
+    let side = |v: &serde_json::Value| v.as_f64().map(|n| n as f32).filter(|n| n.is_finite() && *n > 0.0);
+    let spine: Vec<String> = list("spine").filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    let sizes: Vec<(f32, f32)> = list("sizes").filter_map(|s| side(&s[0]).zip(side(&s[1]))).collect();
+    // One that can't be read would put the others on the wrong pages.
+    let whole = info["pages"].as_u64().is_some_and(|n| n == sizes.len() as u64);
+    (if whole { sizes } else { Vec::new() }, spine)
 }
 
 fn ending(file: &Path) -> String {
@@ -106,7 +121,28 @@ impl Reader {
             let why = format!("{} doesn't take this kind of file apart for an app.", self.modules[module].name());
             Problem::new(501, "WM3001", "This can't be read here", why)
         })?;
-        Ok(Opened { module, item, place, book })
+        let view = place.view().map(|v| v.name).unwrap_or_default();
+        let app = &self.modules[module];
+        let info = app.host().reader_ask("", app.person(), &view, Some(&item), "reader.info", serde_json::json!({})).await;
+        let (sizes, spine) = sizes_and_spine(&info.unwrap_or_default());
+        Ok(Opened { module, item, place, book, sizes, spine })
+    }
+
+    /// Where the picture of a page is, for [`App::read`](witty_app::App::read). It is good for this item and
+    /// this page only, for a while.
+    pub fn page_address(&self, module: usize, item: &str, page: usize) -> String {
+        let app = &self.modules[module];
+        app.host().reader_url_lasting("", app.person(), item, &Asset::Page(page), FILE_LASTS)
+    }
+
+    /// The text of a chapter, as the module gives it: its HTML, with nothing in it that runs.
+    pub async fn chapter(&self, module: usize, item: &str, path: &str) -> Result<String, Problem> {
+        let app = &self.modules[module];
+        let at = app.host().reader_url_lasting("", app.person(), item, &Asset::Chapter(path.to_owned()), FILE_LASTS);
+        let ticket = at.split_once("ticket=").map_or("", |(_, t)| t.split('&').next().unwrap_or_default());
+        let ticket = percent_encoding::percent_decode_str(ticket).decode_utf8_lossy();
+        let (_, bytes) = app.host().reader_chapter(item, path, &ticket).await?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     /// Stops the modules, once what they keep is written.
