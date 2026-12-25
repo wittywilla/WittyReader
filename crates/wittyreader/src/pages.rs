@@ -751,9 +751,10 @@ impl Data<'_> {
             ..ItemAction::default()
         };
         let facts: Vec<String> = [b.author.clone(), percent(b)].into_iter().filter(|w| !w.is_empty()).collect();
+        // How far it is read is in its words: a bar has no color of its own in this piece of the SDK.
         let actions =
             vec![button("go", "Continue", "book", go.clone()), button("about", "About this book", "info", Action::navigate(book(&b.key)))];
-        vec![Item { subtitle: facts.join(" · "), actions, badges: Vec::new(), year: 0, ..card(b, go) }]
+        vec![Item { subtitle: facts.join(" · "), actions, badges: Vec::new(), year: 0, progress: 0.0, ..card(b, go) }]
     }
 
     /// The books that were begun, the last one that was open first.
